@@ -5,8 +5,12 @@ function New-OgFeatureBranch {
         Creates a named feature branch across all repos in the og-framework tree.
 
     .DESCRIPTION
-        For each repo in the tree the cmdlet checks out main, pulls --ff-only from
-        origin/main, and creates the named branch. If the branch already exists the
+        For each repo in the tree the cmdlet checks out the base branch (main, or the one
+        -From names), pulls --ff-only from origin/<base>, and creates the named branch. With
+        -FromCurrent it neither checks out nor pulls: each repo branches from the commit it
+        has checked out, after a check that every targeted repo is on the same named branch
+        (for a feature that builds on another feature branch, e.g. feat/b on feat/a). If the
+        branch already exists the
         repo is skipped with Action='already-exists' and an informational Write-Verbose
         message. That is not an error, so re-running the cmdlet after a new submodule
         joins the tree only creates the branch where it is missing.
@@ -29,7 +33,27 @@ function New-OgFeatureBranch {
         case-insensitively. A value that matches no repo is reported with a warning.
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
+
+    .PARAMETER From
+        The base branch to check out and pull in every repo before branching. Default: main.
+        Each repo must have a branch of that name (local, or one git can check out from its
+        remote); a repo where the checkout fails reports Action='failed'.
+
+    .PARAMETER FromCurrent
+        Branch every repo from its current commit: no checkout, no pull. Refuses, creating
+        nothing, unless every targeted repo is on one and the same named branch (not detached).
+        Cannot be combined with -From.
+
+    .EXAMPLE
+        New-OgFeatureBranch -Name feat/session-runtime -FromCurrent
+        # With every repo on feat/input-latency: creates feat/session-runtime from there, everywhere.
+
+    .EXAMPLE
+        New-OgFeatureBranch -Name feat/session-runtime -From feat/input-latency
+        # The same from any checked-out state: checks out and pulls feat/input-latency in each repo first.
 
     .EXAMPLE
         New-OgFeatureBranch -Name feat/wall-hang | Format-Table -AutoSize
@@ -47,7 +71,7 @@ function New-OgFeatureBranch {
         PSCustomObject — one per repo targeted:
           Repo, Path, Action ('created'|'already-exists'|'failed'|'would-create'), BaseSha, Branch
     #>
-    [CmdletBinding(SupportsShouldProcess)]
+    [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'FromBranch')]
     param(
         [Parameter(Mandatory, Position = 0)]
         [ValidatePattern('^[A-Za-z0-9._/-]+$')]
@@ -57,10 +81,17 @@ function New-OgFeatureBranch {
         [string[]] $Repo,
 
         [Parameter()]
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $ProjectRoot,
+
+        [Parameter(ParameterSetName = 'FromBranch')]
+        [ValidatePattern('^[A-Za-z0-9._/-]+$')]
+        [string] $From = 'main',
+
+        [Parameter(Mandatory, ParameterSetName = 'FromCurrent')]
+        [switch] $FromCurrent
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'New-OgFeatureBranch'
     $tree        = @(Resolve-OgRepoTree -ProjectRoot $ProjectRoot)
 
     if ($Repo) {
@@ -77,6 +108,30 @@ function New-OgFeatureBranch {
         }
         $tree = @($tree | Where-Object { $node = $_; $Repo | Where-Object { & $matchesFilter $node $_ } })
     }
+
+    # -FromCurrent branches each repo from the commit it has checked out. That is only a coherent base when every targeted repo
+    # sits on the same named branch (a detached submodule, or one left on another branch, would silently put the new branch
+    # on a different base than its siblings), so check that before anything is created.
+    $currentBranch = $null
+    if ($FromCurrent) {
+        $onBranch = @()
+        foreach ($repoNode in $tree) {
+            $absPath = $repoNode.AbsolutePath
+            if (-not (Test-Path -LiteralPath $absPath)) { continue }
+            if (-not $repoNode.IsParent -and -not (Test-OgRepoInitialised -AbsolutePath $absPath)) { continue }
+            $refResult = Invoke-Git -WorkingDirectory $absPath -Arguments 'symbolic-ref', '--quiet', '--short', 'HEAD'
+            $label = if ($repoNode.IsParent) { $repoNode.Name } else { $repoNode.Path.Replace('\', '/') }
+            $onBranch += [PSCustomObject]@{ Repo = $label; Branch = if ($refResult.ExitCode -eq 0) { $refResult.StdOut } else { '(detached)' } }
+        }
+        $distinct = @($onBranch.Branch | Sort-Object -Unique)
+        if ($distinct.Count -ne 1 -or $distinct[0] -eq '(detached)') {
+            $listing = ($onBranch | ForEach-Object { "$($_.Repo)=$($_.Branch)" }) -join ', '
+            Write-Error "New-OgFeatureBranch -FromCurrent: the repos are not all on one branch ($listing). Check them out on the same branch first, or use -From <branch>."
+            return
+        }
+        $currentBranch = $distinct[0]
+    }
+    $baseLabel = if ($FromCurrent) { "the current branch '$currentBranch'" } else { "'$From'" }
 
     foreach ($repoNode in $tree) {
         $absPath   = $repoNode.AbsolutePath
@@ -101,25 +156,28 @@ function New-OgFeatureBranch {
             continue
         }
 
-        if (-not $PSCmdlet.ShouldProcess($repoLabel, "git checkout main + pull + checkout -b $Name")) {
+        $what = if ($FromCurrent) { "git checkout -b $Name from $baseLabel" } else { "git checkout $From + pull + checkout -b $Name" }
+        if (-not $PSCmdlet.ShouldProcess($repoLabel, $what)) {
             $headResult = Invoke-Git -WorkingDirectory $absPath -Arguments 'rev-parse', '--short', 'HEAD'
             $baseSha = if ($headResult.ExitCode -eq 0) { $headResult.StdOut } else { '(unknown)' }
             [PSCustomObject]@{ Repo = $repoNode.Name; Path = $relPath; Action = 'would-create'; BaseSha = $baseSha; Branch = $Name }
             continue
         }
 
-        # Checkout main
-        $coMain = Invoke-Git -WorkingDirectory $absPath -Arguments 'checkout', 'main'
-        if ($coMain.ExitCode -ne 0) {
-            Write-Error "Failed to checkout main in '$repoLabel': $($coMain.StdErr)"
-            [PSCustomObject]@{ Repo = $repoNode.Name; Path = $relPath; Action = 'failed'; BaseSha = $null; Branch = $Name }
-            continue
-        }
+        if (-not $FromCurrent) {
+            # Checkout the base branch
+            $coBase = Invoke-Git -WorkingDirectory $absPath -Arguments 'checkout', $From
+            if ($coBase.ExitCode -ne 0) {
+                Write-Error "Failed to checkout $From in '$repoLabel': $($coBase.StdErr)"
+                [PSCustomObject]@{ Repo = $repoNode.Name; Path = $relPath; Action = 'failed'; BaseSha = $null; Branch = $Name }
+                continue
+            }
 
-        # Pull ff-only (soft failure — detached submodules may have no remote tracking branch)
-        $pull = Invoke-Git -WorkingDirectory $absPath -Arguments 'pull', '--ff-only', 'origin', 'main'
-        if ($pull.ExitCode -ne 0) {
-            Write-Warning "pull --ff-only in '$repoLabel' did not succeed: $($pull.StdErr)"
+            # Pull ff-only (soft failure — a submodule, or a local-only base branch, may have no remote tracking branch)
+            $pull = Invoke-Git -WorkingDirectory $absPath -Arguments 'pull', '--ff-only', 'origin', $From
+            if ($pull.ExitCode -ne 0) {
+                Write-Warning "pull --ff-only origin $From in '$repoLabel' did not succeed: $($pull.StdErr)"
+            }
         }
 
         $headResult = Invoke-Git -WorkingDirectory $absPath -Arguments 'rev-parse', '--short', 'HEAD'

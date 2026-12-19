@@ -6,7 +6,7 @@ function New-OgCloneScenario {
 
     .DESCRIPTION
         Clones the root repo for the given scenario and recursively initialises all
-        submodules. The clone is placed at <Target>/<repo-name>. The four recognised
+        submodules. The clone is placed at <Target>/<repo-name>. The five recognised
         scenarios map to fixed og-framework repos (what --recurse-submodules brings in):
 
           simulation   — og-simulation-tests only (the test sources; it has no submodules)
@@ -16,6 +16,9 @@ function New-OgCloneScenario {
                          og-simulation-tests, og-brawler-tests, og-tools
           cmake-runner — og-tests-cmake-runner: og-simulation, og-brawler,
                          og-simulation-tests, og-brawler-tests, og-tools
+          bevy         — og-brawler-bevy: og-simulation, og-simulation-jolt, og-net,
+                         og-sim-session, og-brawler, og-simulation-tests,
+                         og-brawler-tests (all under extern/)
 
         og-simulation-jolt sits next to og-simulation inside og-simulation-ue
         (Plugins/OGSimulation/Source/OGSimulationJolt/og-simulation-jolt), so the unreal
@@ -28,7 +31,7 @@ function New-OgCloneScenario {
         overwriting it. Pass -Verbose to stream git clone progress lines.
 
     .PARAMETER Scenario
-        The scenario to clone. One of: simulation, brawler, unreal, cmake-runner.
+        The scenario to clone. One of: simulation, brawler, unreal, cmake-runner, bevy.
 
     .PARAMETER Target
         Directory under which the scenario root repo will be cloned.
@@ -53,6 +56,11 @@ function New-OgCloneScenario {
         # initialises og-simulation-jolt, which only that branch declares.
 
     .EXAMPLE
+        New-OgCloneScenario -Scenario bevy -Target C:\dev\og-scratch -Branch feat/x
+        # Clones og-brawler-bevy with its extern/ submodules, then puts every repo that has
+        # feat/x on it.
+
+    .EXAMPLE
         New-OgCloneScenario -Scenario unreal -Target C:\tmp\ci-clone -WhatIf
         # Shows what would be cloned without touching the filesystem.
 
@@ -63,7 +71,7 @@ function New-OgCloneScenario {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory, Position = 0)]
-        [ValidateSet('simulation', 'brawler', 'unreal', 'cmake-runner')]
+        [ValidateSet('simulation', 'brawler', 'unreal', 'cmake-runner', 'bevy')]
         [string] $Scenario,
 
         [Parameter(Mandatory, Position = 1)]
@@ -82,6 +90,7 @@ function New-OgCloneScenario {
         'brawler'      = 'og-brawler-tests'
         'unreal'       = 'og-brawler-unreal'
         'cmake-runner' = 'og-tests-cmake-runner'
+        'bevy'         = 'og-brawler-bevy'
     }
 
     $repoName  = $repoMap[$Scenario]

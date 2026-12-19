@@ -30,7 +30,8 @@ function Add-OgSubmodule {
           oggitpush
 
     .PARAMETER Url
-        Clone URL of the repo to add. Its 'main' branch must exist.
+        Clone URL of the repo to add. Its 'main' branch must exist, unless -Source is given
+        (then the URL is only recorded, never contacted).
 
     .PARAMETER Path
         Where the submodule goes, relative to the project root (forward or back slashes).
@@ -40,8 +41,22 @@ function Add-OgSubmodule {
         is not 'main'. Only alphanumerics, dots, underscores, hyphens, and forward slashes are
         allowed.
 
+    .PARAMETER Source
+        A local clone to add the submodule FROM, for a repo whose 'main' is not on its remote
+        yet. The remote is never contacted: step 1 checks the source's local 'main' instead,
+        step 2 clones from the source ('git -c protocol.file.allow=always submodule add'), and
+        before step 4 the submodule's URL is set to -Url everywhere: '.gitmodules' (staged),
+        the owner's config ('git submodule set-url') and the submodule's own 'origin', which
+        is re-created so no remote-tracking ref of the source is left behind. -Url stays the
+        canonical URL the other clones will use; push the repo's main there before they sync.
+
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the current working directory; a warning names the
+        tree root when that is a submodule (its parents' pins are then left behind).
+
+    .EXAMPLE
+        oggitsubadd -Url https://github.com/og-framework/new-repo.git -Path libs/new-repo -Source C:\dev\new-repo
+        # Adds new-repo from the local clone C:\dev\new-repo; .gitmodules names the GitHub URL.
 
     .EXAMPLE
         oggitsubadd -Url https://github.com/og-framework/og-simulation-jolt.git -Path Plugins/OGSimulation/Source/OGSimulationJolt/og-simulation-jolt
@@ -68,10 +83,13 @@ function Add-OgSubmodule {
         [string] $Branch,
 
         [Parameter()]
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $Source,
+
+        [Parameter()]
+        [string] $ProjectRoot
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -KeepCurrentDirectory -CallerName 'Add-OgSubmodule'
     $relPath     = ConvertTo-OgRepoRelativePath -Path $Path
     $tree        = @(Resolve-OgRepoTree -ProjectRoot $ProjectRoot)
 
@@ -100,20 +118,44 @@ function Add-OgSubmodule {
     }
     $branchLabel = if ($targetBranch) { $targetBranch } else { 'main' }
 
-    # Read-only remote check: 'main' must exist (an empty repo cannot be a submodule).
-    $lsRemote = Invoke-Git -WorkingDirectory $ownerNode.AbsolutePath -Arguments 'ls-remote', '--heads', $Url, 'main'
-    if ($lsRemote.ExitCode -ne 0) {
-        Write-Error "Cannot read remote '$Url': $($lsRemote.StdErr). Nothing was changed."
-        return
-    }
-    # '--heads <url> main' tail-matches (refs/heads/x/main too), so require the exact ref.
-    if (-not ($lsRemote.StdOut -match '(?m)^\S+\s+refs/heads/main\s*$')) {
-        Write-Error ("Remote '$Url' has no 'main' branch. Create the repository with an initial commit " +
-            "(for example a README or LICENSE) so 'main' exists, then re-run. Nothing was changed.")
-        return
+    $sourceAbs = $null
+    if ($Source) {
+        # Local source: the remote is never contacted. The source must be a local repo with a 'main' branch.
+        $resolvedSource = Resolve-Path -LiteralPath $Source -ErrorAction SilentlyContinue
+        if (-not $resolvedSource) {
+            Write-Error "-Source '$Source' does not exist. Nothing was changed."
+            return
+        }
+        $sourceAbs = $resolvedSource.ProviderPath
+        $srcTop = Invoke-Git -WorkingDirectory $sourceAbs -Arguments 'rev-parse', '--show-toplevel'
+        $srcIsRepo = $srcTop.ExitCode -eq 0 -and
+            [System.IO.Path]::GetFullPath($srcTop.StdOut).TrimEnd('\', '/') -eq [System.IO.Path]::GetFullPath($sourceAbs).TrimEnd('\', '/')
+        if (-not $srcIsRepo) {
+            Write-Error "-Source '$sourceAbs' is not the top of a git repository. Nothing was changed."
+            return
+        }
+        if ((Invoke-Git -WorkingDirectory $sourceAbs -Arguments 'rev-parse', '--verify', '--quiet', 'refs/heads/main').ExitCode -ne 0) {
+            Write-Error "-Source '$sourceAbs' has no 'main' branch. Nothing was changed."
+            return
+        }
+    } else {
+        # Read-only remote check: 'main' must exist (an empty repo cannot be a submodule).
+        $lsRemote = Invoke-Git -WorkingDirectory $ownerNode.AbsolutePath -Arguments 'ls-remote', '--heads', $Url, 'main'
+        if ($lsRemote.ExitCode -ne 0) {
+            Write-Error "Cannot read remote '$Url': $($lsRemote.StdErr). Nothing was changed."
+            return
+        }
+        # '--heads <url> main' tail-matches (refs/heads/x/main too), so require the exact ref.
+        if (-not ($lsRemote.StdOut -match '(?m)^\S+\s+refs/heads/main\s*$')) {
+            Write-Error ("Remote '$Url' has no 'main' branch. Create the repository with an initial commit " +
+                "(for example a README or LICENSE) so 'main' exists, then re-run (or pass -Source <local clone>). " +
+                "Nothing was changed.")
+            return
+        }
     }
 
-    $opDesc = "git submodule add $Url $($owner.RelToOwner) (branch $branchLabel; staged, not committed)"
+    $fromDesc = if ($sourceAbs) { "$Url, cloned from $sourceAbs," } else { $Url }
+    $opDesc = "git submodule add $fromDesc $($owner.RelToOwner) (branch $branchLabel; staged, not committed)"
     if (-not $PSCmdlet.ShouldProcess($ownerLabel, $opDesc)) {
         [PSCustomObject]@{ PSTypeName = 'Og.SubmoduleResult'
             Repo = $repoName; Path = $relPath; Owner = $ownerLabel; Url = $Url
@@ -129,7 +171,13 @@ function Add-OgSubmodule {
             Branch = $branchLabel; Action = 'failed'; Sha = $null; Error = $GitError }
     }
 
-    $add = Invoke-Git -WorkingDirectory $ownerNode.AbsolutePath -Arguments 'submodule', 'add', '--', $Url, $owner.RelToOwner
+    $add = if ($sourceAbs) {
+        # git blocks the file transport for submodules by default (2.38.1+); allow it for this one command.
+        Invoke-Git -WorkingDirectory $ownerNode.AbsolutePath -Arguments '-c', 'protocol.file.allow=always',
+            'submodule', 'add', '--', $sourceAbs, $owner.RelToOwner
+    } else {
+        Invoke-Git -WorkingDirectory $ownerNode.AbsolutePath -Arguments 'submodule', 'add', '--', $Url, $owner.RelToOwner
+    }
     if ($add.ExitCode -ne 0) {
         & $fail "git submodule add failed in '$ownerLabel':" $add.StdErr
         return
@@ -151,6 +199,27 @@ function Add-OgSubmodule {
     if ($co.ExitCode -ne 0) {
         & $fail "Submodule '$relPath' was added (and staged) in '$ownerLabel', but checking out '$branchLabel' failed:" $co.StdErr
         return
+    }
+
+    if ($sourceAbs) {
+        # Point everything at the canonical URL: .gitmodules and the owner's config (set-url, which also
+        # syncs), and the submodule's own origin, re-created so the source's remote-tracking refs go with it.
+        $setUrl = Invoke-Git -WorkingDirectory $ownerNode.AbsolutePath -Arguments 'submodule', 'set-url', '--', $owner.RelToOwner, $Url
+        if ($setUrl.ExitCode -ne 0) {
+            & $fail "Submodule '$relPath' was added from '$sourceAbs', but setting its URL to '$Url' failed:" $setUrl.StdErr
+            return
+        }
+        $rm = Invoke-Git -WorkingDirectory $absPath -Arguments 'remote', 'remove', 'origin'
+        $re = Invoke-Git -WorkingDirectory $absPath -Arguments 'remote', 'add', 'origin', $Url
+        if ($rm.ExitCode -ne 0 -or $re.ExitCode -ne 0) {
+            & $fail "Submodule '$relPath' was added from '$sourceAbs', but re-creating its origin as '$Url' failed:" "$($rm.StdErr) $($re.StdErr)".Trim()
+            return
+        }
+        $gm = Invoke-Git -WorkingDirectory $ownerNode.AbsolutePath -Arguments 'add', '--', '.gitmodules'
+        if ($gm.ExitCode -ne 0) {
+            & $fail "Submodule '$relPath' was added, but staging .gitmodules in '$ownerLabel' failed:" $gm.StdErr
+            return
+        }
     }
 
     # The gitlink must record the commit the submodule now sits on.

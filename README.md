@@ -80,20 +80,22 @@ Get-Command -Module og-framework | Select-Object Name, CommandType
 | `Get-OgRepoStatus` | `oggitstatus` | Read tree state (PSObjects per repo) |
 | `Show-OgDiff` | `oggitdiff` | Open what changed across the tree in the diff tool: one directory-diff tab per changed repo in one window; `-Staged`, `-Against`, `-Commit`, `-Pick`, `-From`, `-PerFile` ([reviewing changes](#reviewing-changes-with-oggitdiff)) |
 | `Sync-OgFramework` | `oggitsync` | Fetch + ff-merge cascade deepest-first; initialises new submodules; `-Branch` syncs a feature branch instead of main |
-| `Add-OgChange` | `oggitadd` | Stage changes across the tree; skips (with a warning) nested repos not declared in `.gitmodules` |
-| `New-OgCommit` | `oggitcommit` | Commit + auto pin-advance cascade |
+| `Add-OgChange` | `oggitadd` | Stage changes across the tree; skips (with a warning) nested repos not declared in `.gitmodules`; `-Path a,b` stages every listed path, several per repo |
+| `New-OgCommit` | `oggitcommit` | Commit + auto pin-advance cascade; `-PublicMessage` for public repos when private repos commit too ([private repos](#private-repos-and-a-private-parent)) |
 | `Push-OgFramework` | `oggitpush` | Push every repo deepest-first; `-u` for a branch new on origin |
-| `Merge-OgToMain` | `oggitmerge` | Merge a feature branch into main deepest-first; initialises submodules new on main |
-| `Add-OgSubmodule` | `oggitsubadd` | Add a repo as a submodule in the repo that owns the path, on the owner's feature branch; staged, not committed |
+| `Merge-OgToMain` | `oggitmerge` | Merge a feature branch into main deepest-first; initialises submodules new on main; `-NoPull` contacts no remote |
+| `Add-OgSubmodule` | `oggitsubadd` | Add a repo as a submodule in the repo that owns the path, on the owner's feature branch; staged, not committed; `-Source <local clone>` for a repo whose main is not on GitHub yet |
 | `Remove-OgSubmodule` | `oggitsubrm` | Retire a submodule (deinit, `git rm`, clean `.git/modules`); staged, not committed; refuses on unpushed work |
 | `Update-LicenseChangeDate` | `oglicstamp` | Stamp BSL Change Date at release time |
 | `Update-OgLibPin` | — | Niche: pin a submodule to a specific historical SHA |
+| `Update-OgSharedPin` | — | Move this superproject's pins of the repos it shares with another superproject to that one's committed pins; staged, not committed ([shared pins](#pins-shared-between-superprojects)) |
 | `New-OgFeatureBranch` | — | Cross-repo branch creation; re-runnable (existing branches are skipped quietly); `-Repo` filter |
-| `New-OgCloneScenario` | — | Scenario clone (simulation/brawler/unreal/cmake-runner); `-Branch` checks out a feature branch |
-| `Test-OgPinConsistency` | — | CI validation; sets exit code 0/1 |
+| `New-OgCloneScenario` | — | Scenario clone (simulation/brawler/unreal/cmake-runner/bevy); `-Branch` checks out a feature branch |
+| `Test-OgPinConsistency` | — | CI validation; sets exit code 0/1; `-CompareRoot` checks that two superprojects pin their shared repos to the same commits ([shared pins](#pins-shared-between-superprojects)) |
+| `Invoke-OgLowLevelTest` | `oglltest` | Run a Low-Level Test exe (`simulation`, `brawler`, `brawlerstd`, `net`) with the `[@og]` tag filter |
 | `Publish-OgSteamBuild` | `ogsteampublish` | Package every depot, write SteamPipe VDFs, upload with steamcmd ([Steam publishing](#steam-publishing)) |
-| `Invoke-OgUnrealBuild` | `ogbuild` | UBT (Build.bat) build of one or more targets; default `<Project>Editor` Win64 Development, the binary `ogplaytest` runs ([local playtest](#local-playtest)) |
-| `Start-OgPlaytest` | `ogplaytest` | Local playtest: a dedicated server + N rendered clients (Editor binary, `-game`), or `-Join` clients to a running server ([local playtest](#local-playtest)) |
+| `Invoke-OgUnrealBuild` | `ogbuild` | UBT (Build.bat) build of one or more targets; default `<Project>Editor` Win64 Development, the binary `ogplaytest` runs ([local playtest](#local-playtest)); without a `.uproject`, the build steps of an `og-project.psd1` ([project file](#builds-and-playtests-from-og-projectpsd1)) |
+| `Start-OgPlaytest` | `ogplaytest` | Local playtest: a dedicated server + N rendered clients (Editor binary, `-game`), or `-Join` clients to a running server ([local playtest](#local-playtest)); without a `.uproject`, a profile of an `og-project.psd1` ([project file](#builds-and-playtests-from-og-projectpsd1)) |
 | `Invoke-OgUnrealPackage` | — | UAT BuildCookRun wrapper for one Win64 Client/Server/Game target |
 | `Install-OgSteamCmd` | — | Download and bootstrap steamcmd into `%LOCALAPPDATA%\og-tools\steamcmd` |
 | `New-OgDedicatedServerLauncher` | — | Write a Windows PowerShell 5.1-compatible host launcher next to a packaged dedicated server ([host launcher](#dedicated-server-host-launcher)) |
@@ -129,6 +131,64 @@ oggitpush
 stages the new pin in the immediate parent, so each repo in the tree gets exactly
 one commit per `oggitcommit` call.
 
+**The tree root.** Without `-ProjectRoot`, the tree commands (`oggitstatus`, `oggitsync`, `oggitadd`,
+`oggitcommit`, `oggitpush`, `oggitmerge`, `oggitdiff`, `New-OgFeatureBranch`, `Update-OgLibPin`) work on
+the outermost superproject above the current directory: run from inside a submodule, they still cover the
+whole tree, and a warning names the root. With no superproject above the current repo, the root is that
+repo, as before. An explicit `-ProjectRoot` that is a submodule is used as given, with a warning that the
+pins above it are left behind (the next `oggitcommit` from the root picks them up in its pre-pass).
+`oggitsubadd` and `oggitsubrm` keep the current directory as their root (their `-Path` is relative to
+it) and warn when it is a submodule. `Test-OgPinConsistency` and `Update-OgSharedPin` compare two
+superprojects and keep the current directory.
+
+### Private repos and a private parent
+
+A private repo's commit messages must never reach a public repo. Which repos are private is listed in
+a file **outside every repo**, so no public file ever names a private one:
+
+```powershell
+# $env:USERPROFILE\.og-tools\private-repos.psd1   (or the file $env:OG_TOOLS_PRIVATE_REPOS names)
+@{
+    PrivateRepos = @(
+        'https://github.com/og-framework/og-net.git'
+        # 'C:\dev\og'    # a repo with no remote yet (the private parent), by its folder
+    )
+}
+```
+
+- An entry is a remote URL or, for a repo with no remote, its local folder. A repo matches by its
+  `origin` URL (by the `.gitmodules` URL when it is not initialised) or by its folder. The https, ssh
+  and `git@host:` forms of one URL, with or without `.git`, and any letter case, are the same entry.
+- `PrivateRepos` is the only key. A file that cannot be read, or holds anything else, makes `oggitcommit`
+  refuse: a typo must never make a private repo public.
+- No file: every repo is public, `oggitcommit` says so in one line, and every message is as before.
+- Later, the private parent may also carry such a setting; for now the file is the only source.
+
+What `oggitcommit` does with it (it plans the whole cascade before committing anything):
+
+| The change | Public commits get | Example |
+|---|---|---|
+| Only private repos, under private parents | no public commit at all | the private presenter plugin |
+| A private child inside a public parent | the neutral `Update submodule pins` in each public repo whose only change is that pin | og-net inside og-brawler-bevy and og-simulation-ue |
+| Private and public repos together | `-PublicMessage`; refused (nothing committed) without it | a presenter change plus an og-brawler change |
+| Public repos only | `-Message` / `-PinMessage` as before (`-PublicMessage` if given) | |
+
+Private repos always get `-Message` and `-PinMessage`. A public repo whose only change is a pin of
+public children gets `-PublicMessage` when given, else the neutral message.
+
+```powershell
+oggitadd
+oggitcommit -Message "net: tune the resend window"            # og-net only: public parents get "Update submodule pins"
+oggitcommit -Message "presenter: styled swing" -PublicMessage "brawler: expose the swing phase"
+```
+
+`oggitcommit` also refuses, before committing anything, a staged pin change for a submodule whose folder
+holds no `.git` (not cloned, or emptied by `git submodule deinit`): an empty mount must never be committed
+as a deletion or a gitlink change. Such a folder is never treated as a repo of its own.
+
+`oggitpush` pushes deepest-first, so every private or public child reaches its origin before the repo that
+pins it; a failed push stops the rest.
+
 ---
 
 ## Adding (and retiring) a repo on a feature branch
@@ -139,7 +199,9 @@ og-simulation-ue, with every repo on `feat/jolt-scheduler`.
 
 ```powershell
 # 1. On GitHub, create the repo WITH an initial commit (README or LICENSE), so 'main' exists.
-#    oggitsubadd refuses a remote without 'main'.
+#    oggitsubadd refuses a remote without 'main'. Not on GitHub yet? Add it from a local clone
+#    with -Source <path>: nothing is contacted, and .gitmodules still names the GitHub URL
+#    (push its main there before other clones sync).
 
 # 2. Add it. The owner is the deepest repo containing the path (here og-simulation-ue);
 #    the new submodule gets the owner's branch, created from its main.
@@ -167,6 +229,8 @@ Things that make this safe:
 - `New-OgFeatureBranch` can be re-run after a submodule joins: repos that already have
   the branch are skipped quietly. `-Repo <name-or-path>` targets one repo.
 - `oggitmerge` initialises submodules that are new on `main` after the merge cascade.
+  `oggitmerge -NoPull` contacts no remote: it merges into each local `main` without
+  pulling, and only names the new submodules (initialising one would clone it).
 
 **Retiring a repo.** On the feature branch alone, just do not merge it. If the
 submodule ever reached `main`:
@@ -180,6 +244,46 @@ oggitpush
 
 Then archive the GitHub repo (read-only). Do not delete it: pins in the branch history
 must keep resolving.
+
+---
+
+## Pins shared between superprojects
+
+Two superprojects can pin the same repos at different paths: og-brawler-unreal mounts
+og-simulation, og-net and the others inside its plugins, og-brawler-bevy under `extern/`.
+A repo is shared when both trees hold a submodule with the same remote repo name (the
+last segment of its origin URL; the owner is ignored, so a fork pairs with its upstream).
+Pins are read from **committed** state only: the root's
+`HEAD`, then each pinned commit down the chain. A checkout, the index or an uncommitted
+pin bump is never a pin.
+
+```powershell
+# Check (read-only): every shared repo pinned to the same commit in both. Empty output and
+# exit code 0 when they agree; -IncludeEqual lists every shared repo.
+Test-OgPinConsistency -ProjectRoot C:\dev\og-brawler-bevy -CompareRoot C:\dev\og-brawler-unreal -IncludeEqual |
+    Format-Table Lib, Severity, PathA, ShaA, PathB, ShaB -AutoSize
+
+# Dry run: exactly the moves (Action would-move: Repo, Path, From, To) and the refusals
+# (Action failed, with Error). Only reads: fetches, checks out and stages nothing.
+Update-OgSharedPin -FromRoot C:\dev\og-brawler-unreal -ProjectRoot C:\dev\og-brawler-bevy -WhatIf
+
+# Move them: per differing repo, fetch the commit from the other superproject's checkout by
+# its LOCAL PATH (no network; a commit not on GitHub yet still moves), check it out, stage
+# the pin. Then commit with oggitcommit and check again.
+Set-Location C:\dev\og-brawler-bevy
+Update-OgSharedPin -FromRoot C:\dev\og-brawler-unreal
+oggitcommit -Message "Pin the shared repos to og-brawler-unreal's commits"
+Test-OgPinConsistency -CompareRoot C:\dev\og-brawler-unreal
+```
+
+`Update-OgSharedPin` never commits and leaves repos that already agree alone. It refuses a
+path, in the dry run too, when the source mounts the repo twice at different pins, when the
+repo that would get the pin is on a detached HEAD, when the checkout has uncommitted tracked
+changes, or when the source's checkout cannot supply the commit. It reports `moved` only
+after checking that the checkout is on the commit and its parent pins it. The one failure
+only the real run can meet is git refusing the checkout itself (an untracked file in the
+way); then nothing is staged. Two trees that share no repo fail the check (a wrong path
+must not pass).
 
 ---
 
@@ -550,7 +654,118 @@ ogplaytest -NoEmulation -Trace -LogLevels @{ LogOGNet = 'Verbose'; LogOGSim = 'L
   Insights trace of the server; `-LogLevels` sets `[Core.Log]` verbosities on every process; `-ExtraArgs`, `-ServerArgs` and
   `-ClientArgs` pass anything else.
 - A new session refuses to start while an `UnrealEditor` process runs (`-Force` overrides); `-Join` does not, since the server is one.
+- **Plugin-set guard.** Before UBT runs, `ogbuild` lists the `*.uplugin` files under the project's `Plugins\` and under
+  each of the `.uproject`'s `AdditionalPluginDirectories`, and compares them with the list kept at the last build. When the set
+  changed (a plugin submodule initialised or removed), or nothing was kept yet, it touches the `.uproject` (last-write time only)
+  and says so; otherwise UBT reports "Target is up to date", skips the new plugin, and the editor cannot find its module. The
+  list is kept in `<project>\Intermediate\OgTools\PluginSet.txt` when git ignores that path (og-brawler-unreal ignores
+  `Intermediate/*`) or the project is in no repo, else under `%LOCALAPPDATA%\og-tools\plugin-sets\`, so it is never committed.
 - To leave mid-match, close a client window; to rejoin, `ogplaytest -Join`. Close the clients before the server.
+
+## Builds and playtests from `og-project.psd1`
+
+`ogbuild` and `ogplaytest` also build and playtest a project that has no `.uproject`, for example a Cargo workspace. The
+project describes itself in an `og-project.psd1` at its root; og-tools names no project.
+
+**Routing.** With no `-ProjectFile`, and no `.uproject` in the current folder, the commands look for `og-project.psd1` in
+the current folder and its parents, up to the repository root (the first folder with a `.git`), and run what it declares.
+A `.uproject` in the current folder always takes the Unreal path above, unchanged, even beside an `og-project.psd1`. If
+neither is found, they fail as before.
+
+```powershell
+ogbuild                          # every build step, in order; logs in Build.LogDirectory
+ogbuild -Target server           # only the named steps
+ogbuild -WhatIf                  # print each step's command line, folder and environment; run nothing
+
+ogplaytest                       # the default profile: its server, then its clients, windows side by side
+ogplaytest -Profile solo         # another profile
+ogplaytest -Clients 3 -Tag t1    # three clients, logs in <SessionRoot>\t1
+ogplaytest -Join                 # one more client joins the running server (the newest session folder)
+ogplaytest -WhatIf               # print each process's command line, folder, environment and log; start nothing
+```
+
+- `-Target` names build steps; they run in the file's order, each once. `-LogDirectory` overrides the file's.
+  `-Configuration`, `-Platform`, `-EngineRoot` and `-Force` are Unreal-only and refused.
+- `-Profile`, `-Clients`, `-Join`, `-Address`, `-Port`, `-Tag`, `-ExtraArgs`, `-ServerArgs`, `-ClientArgs`,
+  `-ServerLeadSeconds`, `-ResX`, `-ResY` and `-Force` work as for Unreal, with `-Address`, `-Port` and
+  `-ServerLeadSeconds` defaulting to the file's values. `-Map`, `-NoEmulation`, `-Trace`, `-LogLevels`, `-NoConsole` and
+  `-EngineRoot` are refused.
+- Before anything runs, every working folder, command and executable it needs is checked. A new session refuses to start
+  while one of the profile's executables is running (`-Force` overrides; `-Join` does not check).
+
+### Schema (version 1)
+
+A PowerShell data file: values only, no code. Unknown keys are rejected at every level, and every error names the file
+and the key. `WorkingDirectory`, `LogDirectory` and `SessionRoot` are relative to the file's folder.
+
+```powershell
+@{
+    SchemaVersion = 1
+    Build = @{                                   # optional; ogbuild needs it
+        LogDirectory = 'Saved\Logs'              # optional; og_build_<Step>_<yyyyMMdd-HHmmss>.log
+        Steps = @(                               # one or more, run in order; stops at the first failure
+            @{
+                Name             = 'server'      # [A-Za-z0-9._-]+, unique; ogbuild -Target <Name>
+                WorkingDirectory = 'server'      # optional, default '.'
+                Command          = 'cargo'       # a path (relative to WorkingDirectory), or a name on PATH
+                Arguments        = @('build', '-p', 'server')
+                Environment      = @{ RUST_LOG = 'info'; SOURCE_OVERRIDE = $null }   # optional; $null unsets
+            }
+        )
+    }
+    Playtest = @{                                # optional; ogplaytest needs it
+        SessionRoot       = 'Saved\Playtest'     # optional; a session is <SessionRoot>\<Tag>
+        Address           = '127.0.0.1'          # optional
+        Port              = 17900                # optional
+        ServerLeadSeconds = 0                    # optional; the wait between the server and the first client
+        DefaultProfile    = 'default'
+        Profiles = @{
+            default = @{
+                Clients   = 2                    # optional; default: the number of Client entries
+                Processes = @(
+                    @{
+                        Role             = 'Server'                  # Server or Client; at most one Server
+                        WorkingDirectory = '.'
+                        Executable       = 'bin\game.exe'            # must exist when ogplaytest runs
+                        Arguments        = @('--server', '--port', '{Port}')
+                        Environment      = @{}
+                        Log              = 'Capture'                 # optional; Capture or Program
+                    }
+                    @{
+                        Role        = 'Client'
+                        Executable  = 'bin\game.exe'
+                        Arguments   = @('--connect', '{Address}:{Port}', '--log', '{LogPath}')
+                        Environment = @{ PLAYER_SLOT = '{Index}' }   # placeholders work in values too
+                        Log         = 'Program'
+                        PlaceWindow = $true                          # optional; move the window once it opens
+                    }
+                )
+            }
+            solo = @{ Extends = 'default'; Clients = 1 }
+            'far-world' = @{ Extends = 'default'; ExtraArguments = @('--world', 'far') }   # a name with '-' is quoted
+        }
+    }
+}
+```
+
+- **Clients.** Client N runs the profile's Nth `Client` entry, or its last one when N is larger: one entry serves any number
+  of clients, and several entries give clients different executables, folders or environments.
+- **Extends** takes another profile's `Processes`, `Clients` and `ExtraArguments`; the profile may set its own `Clients`
+  and add `ExtraArguments`, which come after the base's (every process gets them after its own arguments). The profile it
+  names has `Processes` itself, and a profile with `Extends` has no `Processes`.
+- **Placeholders** in `Arguments`, `ExtraArguments` and `Environment` values, replaced when the command runs:
+  `{ProjectDir}` (the file's folder) in build steps; in playtest processes also `{Tag}`, `{SessionDir}`, `{Role}`
+  (`server` or `client`), `{Index}` (0 for the server), `{Name}` (`server`, `client<N>`), `{LogPath}`
+  (`<SessionDir>\<Name>.log`), `{Address}`, `{Port}`, `{WinX}`, `{WinY}`, `{ResX}` and `{ResY}`, replaced per process.
+  Any other `{Word}` is an error.
+- **Logs.** A session's logs are `<SessionRoot>\<Tag>\server.log` and `client<N>.log`, as for Unreal; `-Join` numbers its
+  clients after the logs already there. With `Log = 'Capture'` og-tools sends the process's standard output to that file and
+  its standard error to `<Name>.stderr.log`. With `Log = 'Program'` the program writes the log itself (from `{LogPath}`,
+  or from `{Tag}` and `{Name}` when its log folder is the session root) and its console window keeps its output.
+- **Windows.** Client windows go side by side at Y = 40. Pass `{WinX}` and `{WinY}` (X = (N − 1) × (ResX + 10)) to a program
+  that takes a position. Or set `PlaceWindow = $true`: og-tools moves client N's window, once it opens, to slot N − 1 of
+  a row spaced by the window's own width plus 10 pixels, so the row fits whatever the display scaling. It re-applies the
+  position until it has held for 2 s, since a program may move its window while it starts (it waits up to 30 s).
 
 ---
 

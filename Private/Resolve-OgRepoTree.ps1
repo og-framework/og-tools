@@ -72,8 +72,10 @@ function ParseGitmodulesRecursive {
         $absPath = Join-Path $ProjectRoot ($subRelToProject.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
         $subName = Split-Path $subRelToProject -Leaf
 
+        # An uninitialised submodule is an empty directory: git run there answers for the
+        # enclosing repo, so its origin would be the parent's. Keep the .gitmodules URL then.
         $remoteUrl = $entry.Url
-        if (Test-Path -LiteralPath $absPath) {
+        if (Test-OgRepoInitialised -AbsolutePath $absPath) {
             $rr = Invoke-Git -WorkingDirectory $absPath -Arguments 'remote', 'get-url', 'origin'
             if ($rr.ExitCode -eq 0) { $remoteUrl = $rr.StdOut }
         }

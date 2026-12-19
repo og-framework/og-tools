@@ -51,4 +51,29 @@ Describe 'Push-OgFramework (oggitpush)' {
         $r.Action | Should -Be 'would-push'
         (& git -C $p.ChildUrl rev-parse --verify --quiet refs/heads/feat/y) | Should -BeNullOrEmpty
     }
+
+    It 'pushes deepest-first: every repo before each repo that pins it (a three-level tree with private repos)' {
+        # A public pin must never reach origin before the private (or public) commit it names.
+        . "$PSScriptRoot\OgPrivateTreeFixture.ps1"
+        $fx = New-TestPrivateTree
+        Set-TestNoPrivateList
+        try {
+            foreach ($dir in $fx.Net, $fx.Core, $fx.Ext) { Add-TestStagedChange -Dir $dir }
+            New-OgCommit -Message 'cascade' -ProjectRoot $fx.Project 6>$null | Out-Null
+        } finally { Clear-TestPrivateList }
+
+        $results = @(Push-OgFramework -ProjectRoot $fx.Project)
+
+        @($results | Where-Object Action -eq 'pushed').Count | Should -Be 5
+        $order = @($results.Path)
+        for ($i = 0; $i -lt $order.Count; $i++) {
+            for ($j = $i + 1; $j -lt $order.Count; $j++) {
+                $ancestorFirst = ($order[$i] -eq '') -or $order[$j].StartsWith($order[$i] + '/')
+                $ancestorFirst | Should -BeFalse -Because "'$($order[$i])' pins '$($order[$j])' and was pushed before it (order: $($order -join ' > '))"
+            }
+        }
+        foreach ($pair in @(@($fx.Net, $fx.Url.net), @($fx.Pub, $fx.Url.pub), @($fx.Project, $fx.Url.top))) {
+            Invoke-TestGit $pair[1] rev-parse refs/heads/main | Should -Be (Invoke-TestGit $pair[0] rev-parse HEAD)
+        }
+    }
 }

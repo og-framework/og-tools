@@ -2,7 +2,7 @@
 function Invoke-OgProcess {
     <#
     .SYNOPSIS
-        Runs an external program and returns its exit code; the single process seam for UAT and steamcmd.
+        Runs an external program and returns its exit code; the single process seam for UAT, steamcmd and og-project.psd1 build steps.
 
     .DESCRIPTION
         Runs FilePath with ArgumentList, passing each element as one argument.
@@ -28,6 +28,10 @@ function Invoke-OgProcess {
     .PARAMETER LogPath
         File the merged output is teed to. Omit to run attached to the console.
 
+    .PARAMETER Environment
+        Environment variables for the program: name to value, $null to unset. They are set in this process for the run and
+        restored afterwards.
+
     .OUTPUTS
         [pscustomobject] with ExitCode, LogPath (or $null) and Duration ([timespan]).
 
@@ -44,7 +48,9 @@ function Invoke-OgProcess {
 
         [string] $WorkingDirectory = (Get-Location).ProviderPath,
 
-        [string] $LogPath
+        [string] $LogPath,
+
+        [System.Collections.IDictionary] $Environment
     )
 
     if (-not (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
@@ -53,9 +59,16 @@ function Invoke-OgProcess {
 
     Write-Verbose "$FilePath $($ArgumentList -join ' ')  [in: $WorkingDirectory]"
 
+    $savedEnvironment = @{}
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     Push-Location -LiteralPath $WorkingDirectory
     try {
+        if ($Environment) {
+            foreach ($name in $Environment.Keys) {
+                $savedEnvironment[$name] = [System.Environment]::GetEnvironmentVariable($name, 'Process')
+                [System.Environment]::SetEnvironmentVariable($name, $Environment[$name], 'Process')
+            }
+        }
         if ($LogPath) {
             $logDir = Split-Path -Parent $LogPath
             if ($logDir -and -not (Test-Path -LiteralPath $logDir -PathType Container)) {
@@ -81,6 +94,9 @@ function Invoke-OgProcess {
     finally {
         Pop-Location
         $stopwatch.Stop()
+        foreach ($name in $savedEnvironment.Keys) {
+            [System.Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process')
+        }
     }
 
     [pscustomobject]@{

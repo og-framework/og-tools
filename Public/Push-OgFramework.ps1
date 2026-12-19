@@ -17,7 +17,9 @@ function Push-OgFramework {
         commits unpushed, breaking submodule pin chains on the remote.
 
         On the first push failure the cmdlet stops the cascade so parents that reference
-        unpushed children are never pushed.
+        unpushed children are never pushed. Deepest-first holds for private repos too: a
+        private child (og-net) reaches its origin before the public repo that pins it, and
+        every public repo before a private parent that pins it. A test asserts the order.
 
         NEW BRANCHES: when origin/<branch> does not exist yet (the first push of a feature
         branch, or a submodule just added with Add-OgSubmodule), the cmdlet runs
@@ -25,7 +27,9 @@ function Push-OgFramework {
         'git push origin <branch>'.
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
 
     .EXAMPLE
         Push-OgFramework -WhatIf
@@ -49,10 +53,10 @@ function Push-OgFramework {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Position = 0)]
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $ProjectRoot
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'Push-OgFramework'
     $tree        = Resolve-OgRepoTree -ProjectRoot $ProjectRoot
 
     # Deepest-first; parent last

@@ -36,7 +36,8 @@ function Remove-OgSubmodule {
         Remove even when the submodule has uncommitted or unpushed work. That work is lost.
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the current working directory; a warning names the
+        tree root when that is a submodule (its parents' pins are then left behind).
 
     .EXAMPLE
         oggitsubrm -Path libs/old-repo -WhatIf
@@ -58,10 +59,10 @@ function Remove-OgSubmodule {
         [switch] $Force,
 
         [Parameter()]
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $ProjectRoot
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -KeepCurrentDirectory -CallerName 'Remove-OgSubmodule'
     $relPath     = ConvertTo-OgRepoRelativePath -Path $Path
     $tree        = @(Resolve-OgRepoTree -ProjectRoot $ProjectRoot)
 

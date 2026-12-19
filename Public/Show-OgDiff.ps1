@@ -236,7 +236,9 @@ function Show-OgDiff {
         -IncludeWorkingTree).
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
 
     .PARAMETER Tool
         Name of a git-configured diff tool (e.g. 'diffinity', 'vscode', 'meld'). Overrides diff.tool for
@@ -397,7 +399,7 @@ function Show-OgDiff {
     [CmdletBinding(DefaultParameterSetName = 'WorkingTree')]
     param(
         [Parameter(Position = 0)]
-        [string] $ProjectRoot = (Get-Location).Path,
+        [string] $ProjectRoot,
 
         [string] $Tool,
 
@@ -439,8 +441,6 @@ function Show-OgDiff {
         [switch] $IncludeWorkingTree
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
-
     $usingPick = $PSCmdlet.ParameterSetName -eq 'Pick'
     if ($usingPick) {
         # Fail before ANY git work, the tree walk below included, when the console cannot run the picker.
@@ -448,6 +448,9 @@ function Show-OgDiff {
         # `oggitdiff -Commit <sha>`, surfaces unchanged; it is only moved ahead of Resolve-OgRepoTree.
         Assert-OgPickerInteractive
     }
+
+    # After the picker's check: resolving the root runs git (the superproject walk).
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'Show-OgDiff'
 
     if ($DirDiff) {
         Write-Verbose '-DirDiff is ignored: directory diffs are the default, and git difftool --dir-diff is never used.'

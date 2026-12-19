@@ -103,4 +103,25 @@ Describe 'New-OgCloneScenario' {
         $r.RepoCount | Should -Be -1
         Test-Path $target | Should -BeFalse
     }
+
+    It 'the bevy scenario clones og-brawler-bevy with its extern/ submodules' {
+        $root    = New-TestDir 'scn'
+        $remotes = Join-Path $root 'remotes'
+        New-Item -ItemType Directory -Path $remotes | Out-Null
+        $libUrl  = New-TestRemote -Root $remotes -Name 'og-net'
+        $bevyUrl = New-TestRemote -Root $remotes -Name 'og-brawler-bevy'
+        $w = Join-Path $root 'work'
+        Invoke-TestGit $root clone -q $bevyUrl $w | Out-Null
+        Invoke-TestGit $w submodule add -q -- $libUrl extern/og-net | Out-Null
+        Invoke-TestGit $w commit -q -m 'add og-net' | Out-Null
+        Invoke-TestGit $w push -q origin main | Out-Null
+        $target = Join-Path $root 'clone-bevy'
+
+        $r = New-OgCloneScenario -Scenario bevy -Target $target -RemoteBaseUrl $remotes
+
+        $r.Error     | Should -BeNullOrEmpty
+        $r.Path      | Should -Be (Join-Path (Resolve-Path $target).ProviderPath 'og-brawler-bevy')
+        $r.RepoCount | Should -Be 2
+        Test-Path (Join-Path $r.Path 'extern/og-net/README.md') | Should -BeTrue
+    }
 }

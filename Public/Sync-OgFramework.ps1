@@ -31,7 +31,9 @@ function Sync-OgFramework {
         alphanumerics, dots, underscores, hyphens, and forward slashes are allowed.
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
 
     .EXAMPLE
         Sync-OgFramework | Format-Table -AutoSize
@@ -53,14 +55,14 @@ function Sync-OgFramework {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Position = 0)]
-        [string] $ProjectRoot = (Get-Location).Path,
+        [string] $ProjectRoot,
 
         [Parameter()]
         [ValidatePattern('^[A-Za-z0-9._/-]+$')]
         [string] $Branch
     )
 
-    $ProjectRoot  = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot  = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'Sync-OgFramework'
     $targetBranch = if ($Branch) { $Branch } else { 'main' }
 
     # Fetch all repos at once

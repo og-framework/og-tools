@@ -211,3 +211,48 @@ Describe 'Merge-OgToMain (post-merge submodule init)' {
         ($results | Where-Object Path -eq 'libs/newlib')    | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Merge-OgToMain -NoPull (contacts no remote)' {
+    BeforeAll {
+        . "$PSScriptRoot\OgGitTestHelpers.ps1"
+        Enter-OgGitSandbox -Root (Join-Path $TestDrive 'sandbox')
+    }
+    AfterAll {
+        Exit-OgGitSandbox
+    }
+
+    It 'merges into the local main without pulling, initialises no new submodule, and names it in a warning' {
+        $p      = New-TestProject
+        $newUrl = New-TestRemote -Root $p.Remotes -Name 'newlib'
+
+        # The feature branch adds a submodule, which this clone then forgets locally (see the init test above).
+        Invoke-TestGit $p.Project checkout -q -b feat/x | Out-Null
+        Invoke-TestGit $p.Project submodule add -q -- $newUrl libs/newlib | Out-Null
+        Invoke-TestGit $p.Project commit -q -m 'add newlib' | Out-Null
+        Invoke-TestGit $p.Project submodule deinit -q -f -- libs/newlib | Out-Null
+        Remove-Item -LiteralPath (Join-Path $p.Project '.git/modules/libs/newlib') -Recurse -Force
+        Invoke-TestGit $p.Project checkout -q main | Out-Null
+        $mainBefore = Invoke-TestGit $p.Project rev-parse HEAD
+
+        # origin/main moves on in another clone: a pull would bring this commit in.
+        $other = Join-Path $p.Root 'other-clone'
+        Invoke-TestGit $p.Root clone -q $p.ParentUrl $other | Out-Null
+        Add-TestCommit -Dir $other -File 'remote-only.txt' -Message 'remote only'
+        Invoke-TestGit $other push -q origin main | Out-Null
+        $remoteOnly = Invoke-TestGit $other rev-parse HEAD
+
+        Mock -ModuleName og-framework Initialize-OgMissingSubmodule { throw 'must not run under -NoPull' }
+
+        $warnings = $null
+        $results = @(Merge-OgToMain -Branch feat/x -NoPull -ProjectRoot $p.Project -WarningVariable warnings -WarningAction SilentlyContinue)
+
+        ($results | Where-Object Path -eq '').Action | Should -Be 'merged'
+        ($results | Where-Object Path -eq 'libs/newlib') | Should -BeNullOrEmpty
+        (Invoke-TestGit $p.Project rev-parse 'HEAD^1') | Should -Be $mainBefore
+        & git -C $p.Project merge-base --is-ancestor $remoteOnly HEAD 2>$null
+        $LASTEXITCODE | Should -Not -Be 0
+        Test-Path (Join-Path $p.Project 'libs/newlib/.git') | Should -BeFalse
+        @($warnings | Where-Object { "$_" -match "'libs/newlib'" }).Count | Should -Be 1
+        Should -Invoke -ModuleName og-framework Initialize-OgMissingSubmodule -Times 0 -Exactly
+    }
+}

@@ -25,7 +25,8 @@ function Add-OgChange {
     .PARAMETER Path
         Optional. Relative path(s) from the project root. When specified, only stages
         changes within the repo(s) that own the given paths. Paths may refer to files
-        or directories.
+        or directories. Several paths are given as a list (-Path a,b); paths owned by the
+        same repo are all staged there, in one 'git add'.
 
     .PARAMETER All
         Explicit switch that mirrors the default behavior (stage all dirty repos).
@@ -46,7 +47,9 @@ function Add-OgChange {
         Alias: -N (matches `git add -N`).
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
 
     .EXAMPLE
         oggitadd
@@ -59,6 +62,10 @@ function Add-OgChange {
     .EXAMPLE
         Add-OgChange -Path "Plugins/OGSimulation/Source/OGSimulation/og-simulation/OGSimulation.cpp"
         # Stages only the owning repo (og-simulation) for that specific file.
+
+    .EXAMPLE
+        oggitadd -Path Source/Game/A.cpp, Source/Game/A.h, Plugins/OGSimulation/README.md
+        # Stages both Source files in the root (one git add) and the README in og-simulation-ue.
 
     .EXAMPLE
         # Make untracked files visible to a directory diff:
@@ -88,10 +95,10 @@ function Add-OgChange {
         [Alias('N')]
         [switch] $IntentToAdd,
 
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $ProjectRoot
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'Add-OgChange'
     $tree = @(Resolve-OgRepoTree -ProjectRoot $ProjectRoot)
 
     # Embedded-repo guard: returns ':(exclude)<path>' pathspecs for every undeclared nested
@@ -109,9 +116,9 @@ function Add-OgChange {
     }
 
     if ($Path -and $Path.Count -gt 0) {
-        # Path-scoped mode: for each path find the owning repo (deepest match)
-        $reposToStage = [System.Collections.Generic.List[hashtable]]::new()
-        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        # Path-scoped mode: for each path find the owning repo (deepest match). Paths that
+        # share an owner are staged by ONE 'git add' with all of them, in the order given.
+        $byOwner = [ordered]@{}
 
         foreach ($p in $Path) {
             $normalised = $p.Replace('\', '/')
@@ -141,8 +148,6 @@ function Add-OgChange {
                 continue
             }
 
-            if (-not $seen.Add($ownerNode.AbsolutePath)) { continue }
-
             # Compute path relative to owning repo
             $ownerRelPath = $ownerNode.Path.Replace('\', '/')
             $fileRelToOwner = if ($ownerRelPath -eq '') {
@@ -151,15 +156,26 @@ function Add-OgChange {
                 $normalised.Substring($ownerRelPath.Length).TrimStart('/')
             }
 
-            $addArgs = if ($IntentToAdd) {
-                @('add', '-N', '--', $fileRelToOwner)
-            } else {
-                @('add', '--', $fileRelToOwner)
+            $key = $ownerNode.AbsolutePath
+            if (-not $byOwner.Contains($key)) {
+                $byOwner[$key] = @{
+                    Node     = $ownerNode
+                    Paths    = [System.Collections.Generic.List[string]]::new()
+                    Excludes = [System.Collections.Generic.List[string]]::new()
+                }
             }
+            $group = $byOwner[$key]
+            if ($group.Paths -notcontains $fileRelToOwner) { $group.Paths.Add($fileRelToOwner) }
             if (Test-Path -LiteralPath $ownerNode.AbsolutePath) {
-                $addArgs += @(& $embeddedRepoExcludes $ownerNode.AbsolutePath $ownerNode.Name $fileRelToOwner)
+                foreach ($ex in @(& $embeddedRepoExcludes $ownerNode.AbsolutePath $ownerNode.Name $fileRelToOwner)) {
+                    if ($group.Excludes -notcontains $ex) { $group.Excludes.Add($ex) }
+                }
             }
-            $reposToStage.Add(@{ Node = $ownerNode; AddArgs = $addArgs })
+        }
+
+        $reposToStage = foreach ($group in $byOwner.Values) {
+            $addArgs = if ($IntentToAdd) { @('add', '-N', '--') } else { @('add', '--') }
+            @{ Node = $group.Node; AddArgs = $addArgs + @($group.Paths) + @($group.Excludes) }
         }
 
         # Action label for successful adds — switches between 'staged' (content

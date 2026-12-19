@@ -96,3 +96,53 @@ Describe 'Add-OgChange (oggitadd) embedded-repo guard' {
         (Invoke-TestGit (Join-Path $p.Project 'libs/child') ls-tree HEAD -- ext/jolt) | Should -Match '^160000 commit'
     }
 }
+
+Describe 'Add-OgChange (oggitadd) -Path with several paths in one repo (mocked git)' {
+
+    BeforeAll {
+        $script:mockRoot  = Join-Path $TestDrive 'mock-project'
+        $script:mockChild = Join-Path $script:mockRoot 'libs\child'
+        New-Item -ItemType Directory -Path $script:mockChild -Force | Out-Null
+    }
+
+    BeforeEach {
+        $root  = $script:mockRoot
+        $child = $script:mockChild
+        Mock -ModuleName og-framework Resolve-OgRepoTree {
+            [PSCustomObject]@{ Name = 'mock-project'; Path = ''; AbsolutePath = $root; RemoteUrl = ''; IsParent = $true; Depth = 0; TreePrefix = '' }
+            [PSCustomObject]@{ Name = 'child'; Path = 'libs/child'; AbsolutePath = $child; RemoteUrl = ''; IsParent = $false; Depth = 1; TreePrefix = '' }
+        }.GetNewClosure()
+        Mock -ModuleName og-framework Get-OgUndeclaredNestedRepo { @() }
+        Mock -ModuleName og-framework Test-OgRepoInitialised { $true }
+        Mock -ModuleName og-framework Invoke-Git {
+            # 'git diff --cached --name-only' after the add: one staged name, so the result reads 'staged'.
+            $out = if ($Arguments[0] -eq 'diff') { 'staged.txt' } else { '' }
+            [PSCustomObject]@{ ExitCode = 0; StdOut = $out; StdErr = ''; WorkingDirectory = $WorkingDirectory }
+        }
+    }
+
+    It 'stages both paths of one repo, in one git add, in the order given' {
+        $r = @(Add-OgChange -Path 'libs/child/a.txt', 'libs/child/sub/b.txt' -ProjectRoot $script:mockRoot)
+
+        $r.Count     | Should -Be 1
+        $r[0].Path   | Should -Be 'libs/child'
+        $r[0].Action | Should -Be 'staged'
+        Should -Invoke -ModuleName og-framework Invoke-Git -Times 1 -Exactly -ParameterFilter { $Arguments[0] -eq 'add' }
+        Should -Invoke -ModuleName og-framework Invoke-Git -Times 1 -Exactly -ParameterFilter {
+            $WorkingDirectory -eq $script:mockChild -and
+            ($Arguments -join ' ') -eq 'add -- a.txt sub/b.txt'
+        }
+    }
+
+    It 'stages each repo''s own paths when the paths span two repos, and -IntentToAdd keeps -N' {
+        $r = @(Add-OgChange -Path 'top.txt', 'libs/child/a.txt', 'docs/x.md', 'libs/child/b.txt' -IntentToAdd -ProjectRoot $script:mockRoot)
+
+        $r.Count | Should -Be 2
+        Should -Invoke -ModuleName og-framework Invoke-Git -Times 1 -Exactly -ParameterFilter {
+            $WorkingDirectory -eq $script:mockRoot -and ($Arguments -join ' ') -eq 'add -N -- top.txt docs/x.md'
+        }
+        Should -Invoke -ModuleName og-framework Invoke-Git -Times 1 -Exactly -ParameterFilter {
+            $WorkingDirectory -eq $script:mockChild -and ($Arguments -join ' ') -eq 'add -N -- a.txt b.txt'
+        }
+    }
+}

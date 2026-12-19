@@ -77,8 +77,21 @@ function Merge-OgToMain {
         Action='failed' and halts the cascade. -Force is therefore only useful when the dirtiness is
         in files the merge does not touch. Use with care.
 
+    .PARAMETER NoPull
+        Contact no remote: skip 'git pull --ff-only origin <MainBranch>' (each repo merges into
+        its local MainBranch as it is) and skip initialising submodules new on MainBranch
+        ('git submodule update --init' clones from their URLs); each such submodule is named
+        in a warning instead. Use it when a repo's main is not on its remote yet, or to merge
+        offline.
+
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
+
+    .EXAMPLE
+        Merge-OgToMain -Branch feature/x -NoPull
+        # Merges into each repo's local main without pulling, and initialises nothing.
 
     .EXAMPLE
         Merge-OgToMain -Branch feature/netcode-v2 | Format-Table -AutoSize
@@ -125,11 +138,13 @@ function Merge-OgToMain {
 
         [switch] $Force,
 
+        [switch] $NoPull,
+
         [Parameter()]
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $ProjectRoot
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'Merge-OgToMain'
     if (-not $Message) { $Message = "Merge $Branch into $MainBranch" }
 
     $tree = Resolve-OgRepoTree -ProjectRoot $ProjectRoot
@@ -195,7 +210,8 @@ function Merge-OgToMain {
             continue
         }
 
-        if (-not $PSCmdlet.ShouldProcess("$($repo.Name) ($MainBranch <- $Branch)", "git checkout $MainBranch + pull --ff-only + merge $Branch")) {
+        $pullDesc = if ($NoPull) { '' } else { ' + pull --ff-only' }
+        if (-not $PSCmdlet.ShouldProcess("$($repo.Name) ($MainBranch <- $Branch)", "git checkout $MainBranch$pullDesc + merge $Branch")) {
             $mainShaResult = Invoke-Git -WorkingDirectory $absPath -Arguments 'rev-parse', '--short', $MainBranch
             $fromSha = if ($mainShaResult.ExitCode -eq 0) { $mainShaResult.StdOut } else { '(unknown)' }
             [PSCustomObject]@{ PSTypeName = 'Og.MergeResult'
@@ -218,10 +234,13 @@ function Merge-OgToMain {
         $fromShaResult = Invoke-Git -WorkingDirectory $absPath -Arguments 'rev-parse', '--short', 'HEAD'
         $fromSha = if ($fromShaResult.ExitCode -eq 0) { $fromShaResult.StdOut } else { '(unknown)' }
 
-        # 2) pull --ff-only origin MainBranch (soft: get latest main; warn on failure)
-        $pull = Invoke-Git -WorkingDirectory $absPath -Arguments 'pull', '--ff-only', 'origin', $MainBranch
-        if ($pull.ExitCode -ne 0) {
-            Write-Warning "$($repo.Name): 'pull --ff-only origin $MainBranch' did not succeed (merging into local $MainBranch): $($pull.StdErr)"
+        # 2) pull --ff-only origin MainBranch (soft: get latest main; warn on failure). -NoPull merges into the
+        #    local MainBranch as it is.
+        if (-not $NoPull) {
+            $pull = Invoke-Git -WorkingDirectory $absPath -Arguments 'pull', '--ff-only', 'origin', $MainBranch
+            if ($pull.ExitCode -ne 0) {
+                Write-Warning "$($repo.Name): 'pull --ff-only origin $MainBranch' did not succeed (merging into local $MainBranch): $($pull.StdErr)"
+            }
         }
 
         # 3) merge the feature branch
@@ -277,7 +296,17 @@ function Merge-OgToMain {
             Action = $action; FromSha = $fromSha; ToSha = $toSha; Conflicts = @(); Error = $null }
     }
 
-    if (-not $halted) {
+    if (-not $halted -and $NoPull) {
+        # 'git submodule update --init' clones from each submodule's URL, so -NoPull leaves new submodules
+        # uninitialised and names them.
+        $fresh = @(Resolve-OgRepoTree -ProjectRoot $ProjectRoot)
+        foreach ($node in $fresh) {
+            if ($node.IsParent -or (Test-OgRepoInitialised -AbsolutePath $node.AbsolutePath)) { continue }
+            Write-Warning ("'$($node.Path)' is declared on '$MainBranch' but not initialised; -NoPull does not run " +
+                "'git submodule update --init' (it would contact the submodule's remote). Initialise it yourself when ready.")
+        }
+    }
+    elseif (-not $halted) {
         # Submodules that are new on MainBranch (declared, not initialised): bring them onto disk.
         foreach ($init in (Initialize-OgMissingSubmodule -ProjectRoot $ProjectRoot)) {
             [PSCustomObject]@{ PSTypeName = 'Og.MergeResult'

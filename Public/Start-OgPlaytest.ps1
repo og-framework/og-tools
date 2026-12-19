@@ -25,6 +25,13 @@ function Start-OgPlaytest {
         The processes are started and left running. Close the client windows first, then the server window. Each process gets a
         -log console unless -NoConsole is given.
 
+        A project without a .uproject: when -ProjectFile is not given, the current directory holds no .uproject, and an
+        og-project.psd1 is in the current directory or a parent (up to the repository root), it starts that file's playtest
+        profile instead (Start-OgProjectPlaytest; the schema is in the README): -Profile picks the profile, and -Clients, -Join,
+        -Address, -Port, -Tag, -ExtraArgs, -ServerArgs, -ClientArgs, -ServerLeadSeconds, -ResX, -ResY, -Force and -WhatIf work
+        as here; -Map, -NoEmulation, -Trace, -LogLevels, -NoConsole and -EngineRoot are refused. A .uproject in the current
+        directory always takes the Unreal path, as before.
+
     .PARAMETER Clients
         How many clients to start. Default: 2 for a new session (0 starts the server alone), 1 with -Join.
 
@@ -84,6 +91,9 @@ function Start-OgPlaytest {
     .PARAMETER Force
         Start a new session even while an UnrealEditor process is running.
 
+    .PARAMETER Profile
+        An og-project.psd1 playtest profile. Default: the file's DefaultProfile. Refused for an Unreal project.
+
     .OUTPUTS
         One [pscustomobject] per started process: Role ('Server' or 'Client'), Index (0 for the server), ProcessId, LogPath and
         ArgumentList.
@@ -101,6 +111,10 @@ function Start-OgPlaytest {
 
     .EXAMPLE
         ogplaytest -Join -Clients 2 -Address 192.168.1.20 -Port 7777 -Tag lan
+
+    .EXAMPLE
+        ogplaytest -Profile solo -WhatIf
+        # In a folder with an og-project.psd1 and no .uproject: prints the solo profile's command lines, and starts nothing.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -145,8 +159,20 @@ function Start-OgPlaytest {
 
         [string] $EngineRoot,
 
-        [switch] $Force
+        [switch] $Force,
+
+        [ValidatePattern('^[A-Za-z0-9._-]+$')]
+        [string] $Profile
     )
+
+    $ogProject = Find-OgProjectConfig -ProjectFile $ProjectFile
+    if ($ogProject) {
+        Start-OgProjectPlaytest -ConfigPath $ogProject -BoundParameters $PSBoundParameters
+        return
+    }
+    if ($Profile) {
+        throw 'Start-OgPlaytest: -Profile selects a profile of an og-project.psd1; this is an Unreal project.'
+    }
 
     if ($Join -and -not $PSBoundParameters.ContainsKey('Clients')) { $Clients = 1 }
     if ($Join -and $Clients -lt 1) {

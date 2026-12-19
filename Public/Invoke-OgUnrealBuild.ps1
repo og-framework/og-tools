@@ -22,11 +22,26 @@ function Invoke-OgUnrealBuild {
         It refuses to build an Editor target while an UnrealEditor process is running, unless -Force is given: UBT cannot replace
         DLLs that a running editor or a running playtest (Start-OgPlaytest) holds open.
 
+        Plugin-set guard: before UBT runs, it lists the *.uplugin files under the project's Plugins\ folder and
+        under each of the .uproject's AdditionalPluginDirectories, and compares them with the list it kept at the
+        last build. When the set changed (a plugin submodule initialised or removed, for example), or no list was
+        kept yet, it touches the .uproject (its last-write time only) and says so: otherwise UBT reports
+        "Target is up to date" and skips the new plugin, and the editor then fails to find its module. The list
+        is kept in <project>\Intermediate\OgTools\PluginSet.txt when git ignores that path (or the project is in
+        no repo), else under %LOCALAPPDATA%\og-tools\plugin-sets\, so it is never committed.
+
+        A project without a .uproject: when -ProjectFile is not given, the current directory holds no .uproject, and an
+        og-project.psd1 is in the current directory or a parent (up to the repository root), it runs that file's build steps
+        instead (Invoke-OgProjectBuild; the schema is in the README). -Target then names steps (default: every step, in order)
+        and -LogDirectory overrides the file's; -Configuration, -Platform, -EngineRoot and -Force are refused. A .uproject in
+        the current directory always takes the Unreal path, as before.
+
     .PARAMETER ProjectFile
         Path to the .uproject. Default: the single .uproject in the current directory.
 
     .PARAMETER Target
-        One or more targets (see the description). Default: Editor.
+        One or more targets (see the description). Default: Editor. With an og-project.psd1: build step names (default: every
+        step).
 
     .PARAMETER Configuration
         Debug, DebugGame, Development, Test or Shipping. Default: Development.
@@ -56,6 +71,10 @@ function Invoke-OgUnrealBuild {
 
     .EXAMPLE
         Invoke-OgUnrealBuild -ProjectFile C:\dev\og-brawler-unreal\OGBrawlerUnreal.uproject -Target Server -Configuration Shipping
+
+    .EXAMPLE
+        ogbuild -WhatIf
+        # In a folder with an og-project.psd1 and no .uproject: prints each build step's command line, and runs nothing.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -75,6 +94,12 @@ function Invoke-OgUnrealBuild {
 
         [switch] $Force
     )
+
+    $ogProject = Find-OgProjectConfig -ProjectFile $ProjectFile
+    if ($ogProject) {
+        Invoke-OgProjectBuild -ConfigPath $ogProject -BoundParameters $PSBoundParameters
+        return
+    }
 
     $projectPath = Resolve-OgProjectFile -ProjectFile $ProjectFile -CallerName 'Invoke-OgUnrealBuild'
     $projectName = [System.IO.Path]::GetFileNameWithoutExtension($projectPath)
@@ -108,6 +133,8 @@ function Invoke-OgUnrealBuild {
     if (-not (Test-Path -LiteralPath $buildBat -PathType Leaf)) {
         throw "Invoke-OgUnrealBuild: '$buildBat' does not exist."
     }
+
+    Update-OgPluginSetRecord -ProjectPath $projectPath
 
     foreach ($t in $targets) {
         $buildArgs = @($t, $Platform, $Configuration, "-Project=$projectPath", '-WaitMutex', '-FromMsBuild')

@@ -5,7 +5,8 @@ function Invoke-OgLowLevelTest {
         Runs an og-framework Low-Level Test exe with the og-only tag filter.
 
     .DESCRIPTION
-        Wraps the LLT exes (OGSimulationTests, OGBrawlerTests) with a default Catch2
+        Wraps the LLT exes (OGSimulationTests, OGBrawlerTests, OGBrawlerStdTests, OGNetTests)
+        with a default Catch2
         tag filter that whitelists only the og tests. Without this filter, UE's
         auto-included LLT framework smoke tests run alongside ours and crash because
         our targets disable engine/CoreUObject/ApplicationCore.
@@ -19,7 +20,11 @@ function Invoke-OgLowLevelTest {
             <Engine>\Build\BatchFiles\Build.bat <TargetName> Win64 Development -Project=<uproject>
 
     .PARAMETER Suite
-        Which test suite: 'simulation' or 'brawler'.
+        Which test suite:
+          simulation — OGSimulationTests
+          brawler    — OGBrawlerTests
+          brawlerstd — OGBrawlerStdTests (og-brawler without an engine)
+          net        — OGNetTests (og-net)
 
     .PARAMETER ProjectRoot
         UE project root. Defaults to current working directory. Must contain
@@ -38,6 +43,10 @@ function Invoke-OgLowLevelTest {
         # Runs OGBrawlerTests.exe with the default brawler-only tag filter.
 
     .EXAMPLE
+        oglltest net
+        # Runs OGNetTests.exe with the default [@og] filter.
+
+    .EXAMPLE
         oglltest simulation -Filter '[PCTM]'
         # Runs only the PCTM-tagged subset of og-simulation-tests.
 
@@ -51,7 +60,7 @@ function Invoke-OgLowLevelTest {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, Position = 0)]
-        [ValidateSet('simulation', 'brawler')]
+        [ValidateSet('simulation', 'brawler', 'brawlerstd', 'net')]
         [string] $Suite,
 
         [string] $ProjectRoot = (Get-Location).Path,
@@ -62,7 +71,12 @@ function Invoke-OgLowLevelTest {
         [string[]] $PassThruArgs
     )
 
-    $exeName = if ($Suite -eq 'simulation') { 'OGSimulationTests' } else { 'OGBrawlerTests' }
+    $exeName = @{
+        'simulation' = 'OGSimulationTests'
+        'brawler'    = 'OGBrawlerTests'
+        'brawlerstd' = 'OGBrawlerStdTests'
+        'net'        = 'OGNetTests'
+    }[$Suite]
 
     # Default filter is the [@og] Catch2 tag alias — defined in C++ alongside the tests
     # (og-brawler-tests/Source/OGBrawlerTests/OgTagAliases.cpp and the og-simulation-tests

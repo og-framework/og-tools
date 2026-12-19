@@ -12,7 +12,9 @@ function Get-OgRepoStatus {
         Depth is 0 for the project root, 1 for direct submodules, 2 for nested submodules, etc.
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
 
     .PARAMETER Fetch
         When set, runs 'git fetch --recurse-submodules' from the project root before
@@ -37,12 +39,12 @@ function Get-OgRepoStatus {
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
-        [string] $ProjectRoot = (Get-Location).Path,
+        [string] $ProjectRoot,
 
         [switch] $Fetch
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'Get-OgRepoStatus'
 
     if ($Fetch) {
         Write-Verbose 'Fetching all remotes (git fetch --recurse-submodules)...'

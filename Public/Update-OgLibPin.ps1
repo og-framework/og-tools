@@ -33,7 +33,9 @@ function Update-OgLibPin {
         the way through a multi-level chain without running New-OgCommit first.
 
     .PARAMETER ProjectRoot
-        Path to the project root. Defaults to the current working directory.
+        Path to the project root. Defaults to the outermost superproject above the current
+        directory (the current directory when it is in no submodule); a warning names the root
+        when the current directory is below it, or when -ProjectRoot is a submodule.
 
     .EXAMPLE
         Update-OgLibPin -Submodule og-simulation -WhatIf
@@ -62,10 +64,10 @@ function Update-OgLibPin {
 
         [switch] $IncludeAncestors,
 
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $ProjectRoot
     )
 
-    $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+    $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'Update-OgLibPin'
     $tree        = @(Resolve-OgRepoTree -ProjectRoot $ProjectRoot)
 
     # Resolve the submodule node

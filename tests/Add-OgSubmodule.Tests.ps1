@@ -151,3 +151,71 @@ Describe 'Add-OgSubmodule (oggitsubadd)' {
         }
     }
 }
+
+Describe 'Add-OgSubmodule (oggitsubadd) -Source, a local clone' {
+
+    BeforeAll {
+        # A local clone with a commit its remote does not have, and a canonical URL that does not exist yet.
+        function New-LocalSource {
+            param([hashtable] $P)
+            $seedUrl = New-TestRemote -Root $P.Remotes -Name 'seed-of-new'
+            $src = Join-Path $P.Root 'new-repo-local'
+            Invoke-TestGit $P.Root clone -q $seedUrl $src | Out-Null
+            Add-TestCommit -Dir $src -File 'local.txt' -Message 'local only'
+            @{ Path = $src; Head = (Invoke-TestGit $src rev-parse HEAD); Url = (Join-Path $P.Remotes 'not-yet.git') }
+        }
+    }
+
+    It 'adds from the local clone without contacting -Url, and records -Url as the URL everywhere' {
+        $p     = New-TestProject
+        $child = Join-Path $p.Project 'libs/child'
+        Invoke-TestGit $p.Project checkout -q -b feat/x | Out-Null
+        Invoke-TestGit $child     checkout -q -b feat/x | Out-Null
+        $src = New-LocalSource -P $p
+        Mock -ModuleName og-framework Invoke-Git { throw 'ls-remote must not run with -Source' } -ParameterFilter { $Arguments -contains 'ls-remote' }
+
+        $r = Add-OgSubmodule -Url $src.Url -Path 'libs/child/ext/newrepo' -Source $src.Path -ProjectRoot $p.Project
+
+        $r.Action | Should -Be 'added'
+        $r.Url    | Should -Be $src.Url
+        $r.Branch | Should -Be 'feat/x'
+        Should -Invoke -ModuleName og-framework Invoke-Git -Times 0 -Exactly -ParameterFilter { $Arguments -contains 'ls-remote' }
+
+        $sub = Join-Path $child 'ext/newrepo'
+        Invoke-TestGit $sub rev-parse HEAD                  | Should -Be $src.Head          # the local-only commit
+        Invoke-TestGit $sub rev-parse --abbrev-ref HEAD     | Should -Be 'feat/x'
+        Invoke-TestGit $child config -f .gitmodules --get submodule.ext/newrepo.url | Should -Be $src.Url
+        Invoke-TestGit $child config --get submodule.ext/newrepo.url               | Should -Be $src.Url
+        Invoke-TestGit $sub remote get-url origin           | Should -Be $src.Url
+        Invoke-TestGit $sub for-each-ref refs/remotes       | Should -BeNullOrEmpty         # no ref of the source left
+        $staged = Get-TestStaged -Dir $child
+        $staged | Should -Contain "A`t.gitmodules"
+        $staged | Should -Contain "A`text/newrepo"
+        (Invoke-TestGit $child ls-files -s -- ext/newrepo) | Should -Match ('^160000 ' + $src.Head)
+    }
+
+    It 'leaves the submodule on main when the owner is on main' {
+        $p   = New-TestProject
+        $src = New-LocalSource -P $p
+        $r = Add-OgSubmodule -Url $src.Url -Path 'ext/newrepo' -Source $src.Path -ProjectRoot $p.Project
+        $r.Action | Should -Be 'added'
+        Invoke-TestGit (Join-Path $p.Project 'ext/newrepo') rev-parse --abbrev-ref HEAD | Should -Be 'main'
+        Invoke-TestGit $p.Project config -f .gitmodules --get submodule.ext/newrepo.url | Should -Be $src.Url
+    }
+
+    It 'refuses a -Source without main, or that is not a repo, and changes nothing' {
+        $p   = New-TestProject
+        $src = New-LocalSource -P $p
+        Invoke-TestGit $src.Path branch -q -m main other | Out-Null
+        $notRepo = New-TestDir 'plain'
+
+        foreach ($s in @($src.Path, $notRepo, (Join-Path $p.Root 'missing'))) {
+            $errs = @()
+            $r = Add-OgSubmodule -Url $src.Url -Path 'ext/newrepo' -Source $s -ProjectRoot $p.Project -ErrorVariable errs -ErrorAction SilentlyContinue
+            $r | Should -BeNullOrEmpty
+            "$errs" | Should -Match 'Nothing was changed'
+        }
+        Test-Path (Join-Path $p.Project 'ext/newrepo') | Should -BeFalse
+        Get-TestStaged -Dir $p.Project | Should -BeNullOrEmpty
+    }
+}

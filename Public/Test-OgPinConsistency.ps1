@@ -24,8 +24,29 @@ function Test-OgPinConsistency {
 
         Empty pipeline = tree is fully consistent.
 
+        CROSS-TREE MODE (-CompareRoot): instead of the three checks above, compares this
+        superproject with another one that pins some of the same repos (possibly at other
+        paths). A repo is shared when both trees hold a submodule with the same remote repo
+        name (the last segment of its origin URL, without '.git'; the owner is ignored, so a
+        fork pairs with its upstream). Each pin is read from
+        COMMITTED state only: the root's HEAD, then each pinned commit down the chain; a
+        checkout, the index or an uncommitted pin bump is never a pin. Each shared repo
+        whose pins differ, or that one side declares without a committed pin, is an
+        'error'. Two trees that share no repo at all are an 'error' too (most likely a
+        wrong path), so the check never passes vacuously. ShaA/ShaB are full SHAs here.
+        Read-only: only 'git remote get-url' and 'git rev-parse' run.
+
     .PARAMETER ProjectRoot
         Path to the project root. Defaults to the current working directory.
+
+    .PARAMETER CompareRoot
+        Another superproject to compare with (cross-tree mode). PathA/ShaA are this
+        project's (-ProjectRoot), PathB/ShaB the other's.
+
+    .PARAMETER IncludeEqual
+        Cross-tree mode only: also emit one Severity='info' row per shared repo pinned to the
+        same commit in both, so the output lists every shared repo. 'info' rows do not set
+        the exit code.
 
     .NOTES
         Exit-code pattern for CI use: PowerShell functions cannot set the shell-level
@@ -49,18 +70,67 @@ function Test-OgPinConsistency {
         $v = Test-OgPinConsistency; if ($v) { exit 1 }
         # CI usage: exits 1 if any violations exist.
 
+    .EXAMPLE
+        Test-OgPinConsistency -ProjectRoot C:\dev\project-b -CompareRoot C:\dev\project-a -IncludeEqual |
+            Format-Table Lib, Severity, PathA, ShaA, PathB, ShaB -AutoSize
+        # Lists every repo the two superprojects share; an 'error' row is a pin that differs.
+
     .OUTPUTS
         PSCustomObject — one per violation:
-          Lib, PathA, ShaA, PathB, ShaB, Severity ('error'|'warning'), Reason
-        Empty pipeline if no violations.
+          Lib, PathA, ShaA, PathB, ShaB, Severity ('error'|'warning'|'info'), Reason
+        Empty pipeline if no violations ('info' rows only with -IncludeEqual).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
-        [string] $ProjectRoot = (Get-Location).Path
+        [string] $ProjectRoot = (Get-Location).Path,
+
+        [Parameter()]
+        [string] $CompareRoot,
+
+        [switch] $IncludeEqual
     )
 
     $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
+
+    if ($CompareRoot) {
+        $CompareRoot = (Resolve-Path -LiteralPath $CompareRoot).ProviderPath
+        $pairs = @(Get-OgSharedPin -ProjectRoot $ProjectRoot -CompareRoot $CompareRoot)
+        $hasErrors = $false
+        if ($pairs.Count -eq 0) {
+            $hasErrors = $true
+            [PSCustomObject]@{
+                Lib      = $null
+                PathA    = $ProjectRoot
+                ShaA     = $null
+                PathB    = $CompareRoot
+                ShaB     = $null
+                Severity = 'error'
+                Reason   = 'No shared repo: the two trees hold no submodule with the same remote repo name (wrong path?)'
+            }
+        }
+        foreach ($p in $pairs) {
+            $severity, $reason = switch ($p.State) {
+                'equal'  { 'info', 'Same committed pin in both superprojects' }
+                'differ' { 'error', 'Shared repo pinned to different commits in the two superprojects' }
+                default  { 'error', 'Shared repo has no committed pin in one superproject' }
+            }
+            if ($severity -eq 'info' -and -not $IncludeEqual) { continue }
+            if ($severity -eq 'error') { $hasErrors = $true }
+            [PSCustomObject]@{
+                Lib      = $p.Repo
+                PathA    = $p.PathA
+                ShaA     = $p.ShaA
+                PathB    = $p.PathB
+                ShaB     = $p.ShaB
+                Severity = $severity
+                Reason   = $reason
+            }
+        }
+        $global:LASTEXITCODE = if ($hasErrors) { 1 } else { 0 }
+        return
+    }
+
     $statuses    = Get-OgRepoStatus -ProjectRoot $ProjectRoot
 
     $hasViolations = $false
