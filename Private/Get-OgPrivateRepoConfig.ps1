@@ -26,18 +26,23 @@ function ConvertTo-OgRepoKey {
 
     .DESCRIPTION
         Lower case; '\' becomes '/'; a 'scheme://' prefix and a 'user@' (or 'user:password@') prefix are
-        dropped; the scp form 'host:owner/repo' becomes 'host/owner/repo' (a drive letter 'c:/' is kept);
-        a trailing '/' and '.git' are dropped. So https://github.com/og-framework/og-net.git,
+        dropped; in a URL with a scheme, a ':port' after the host is dropped (ssh://git@host:22/o/r);
+        the scp form 'host:owner/repo' becomes 'host/owner/repo' (a drive letter 'c:/' is kept; scp has
+        no port, so 'host:22/o/r' keeps '22' as a path segment); a trailing '/' and '.git' are dropped.
+        So https://github.com/og-framework/og-net.git,
         git@github.com:og-framework/og-net and ssh://git@github.com/og-framework/og-net.git all give
-        'github.com/og-framework/og-net'.
+        'github.com/og-framework/og-net', and ssh://git@example.com:22/owner/repo gives
+        'example.com/owner/repo'.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param([AllowEmptyString()] [string] $Value)
     if (-not $Value) { return '' }
     $k = $Value.Trim().ToLowerInvariant().Replace('\', '/')
+    $hasScheme = $k -match '^[a-z][a-z0-9+.-]*://'
     $k = $k -replace '^[a-z][a-z0-9+.-]*://', ''
     $k = $k -replace '^[^/@]+@', ''
+    if ($hasScheme) { $k = $k -replace '^([^/:]+):\d+(?=/|$)', '$1' }
     if ($k -notmatch '^[a-z]:/') { $k = $k -replace '^([^/:]+):(?!/)', '$1/' }
     $k = $k.TrimEnd('/')
     if ($k.EndsWith('.git')) { $k = $k.Substring(0, $k.Length - 4) }

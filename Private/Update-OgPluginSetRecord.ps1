@@ -101,7 +101,7 @@ function Update-OgPluginSetRecord {
         UnrealBuildTool reuses a target's makefile while no input it tracks is newer. A plugin that
         appears in an existing plugin folder (a submodule initialised under AdditionalPluginDirectories,
         for example) is not such an input: UBT says "Target is up to date" and the editor then fails with
-        "Plugin '<Name>' failed to load because module '<Name>' could not be found" (trial 51b, T1).
+        "Plugin '<Name>' failed to load because module '<Name>' could not be found" (the private-parent trial, T1).
         Touching the .uproject makes UBT regenerate the makefile ("(.uproject file is newer)").
 
         Compares Get-OgPluginSet with the record (Get-OgPluginSetRecordPath). When they differ, or there

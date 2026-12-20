@@ -64,7 +64,7 @@ function Resolve-OgTreeRoot {
             unchanged (today's value);
           - in a submodule: the outermost superproject, with a warning that names it. A command
             run in a child used to stop at the child and leave every parent's pin behind
-            (trial 51b, scenario D).
+            (the private-parent trial, scenario D).
         With -KeepCurrentDirectory (Add-OgSubmodule, Remove-OgSubmodule, whose -Path is relative to
         the root): the current directory, as before, with the below-the-root warning when it is in a
         submodule.

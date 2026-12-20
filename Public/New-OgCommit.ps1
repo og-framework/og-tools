@@ -16,13 +16,15 @@ function New-OgCommit {
 
         THE ROOT: without -ProjectRoot the tree root is the outermost superproject above the
         current directory, so a commit made from inside a child also advances every parent's
-        pin. A warning names the root when the current directory is below it. With
+        pin. A warning names the root when the current directory is below it. From a plain
+        subfolder of a repo (no submodule in between), the root is that repo's top. With
         -ProjectRoot set to a submodule, a warning says that the pins above it are left behind.
 
         PRE-PASS: before the main commit loop, New-OgCommit detects repos where
         PinStatus='parent-behind' (the user manually ran 'git commit' in a submodule
         outside og-tools). For each such repo, the missing pin advance is staged in the
-        immediate parent so the cascade can proceed normally.
+        immediate parent so the cascade can proceed normally. It is staged only once the plan
+        below stands: a refused cascade leaves every repo's index as it was.
 
         PIN-ADVANCE MESSAGE: when all staged files in a repo are submodule pointer
         updates (detected via cross-reference against .gitmodules paths), the commit
@@ -34,24 +36,40 @@ function New-OgCommit {
         is on the private-repo list, a file outside every repo:
         $env:USERPROFILE\.og-tools\private-repos.psd1, or the file named by
         $env:OG_TOOLS_PRIVATE_REPOS (the README has the format). A private commit message must
-        never reach a public repo, so before committing anything New-OgCommit plans the whole
-        cascade and gives each PUBLIC commit one of these messages:
-          - a public repo whose only change is the pin of private children (og-net inside
-            og-brawler-bevy, for example) gets the neutral message "Update submodule pins";
-          - when the cascade also commits in a private repo, every other public commit gets
-            -PublicMessage, and the cascade is refused (nothing is committed) when it is
-            missing and a public repo has its own changes. A public repo whose only change is
-            the pin of public children gets -PublicMessage when given, else the neutral message;
-          - with -PublicMessage and no private commit, public repos get -PublicMessage.
+        never reach a public repo, so before committing or staging anything New-OgCommit plans
+        the whole cascade.
+
+        The rule in one sentence: two messages (-Message for the private repos, -PublicMessage
+        for the public ones) are needed only when a private repo's own change, or its new pin of
+        a private child, is in one cascade with a public repo's own change. A private repo whose
+        only change is the pins of public children (a private parent above public work) carries
+        their public text: it commits with -Message (or -PinMessage), and a public-only change
+        under a private parent needs -Message alone, as before.
+
+        Each PUBLIC commit gets one of these messages:
+          - a public repo whose only change is the pin of private children gets the neutral
+            message "Update submodule pins", and so does every public parent above it whose
+            only change is that pin, up to the root (a private child inside og-simulation-ue:
+            og-simulation-ue and og-brawler-unreal both get it);
+          - in a cascade with a private change (the rule above), every other public commit
+            gets -PublicMessage; without it the cascade is refused when a public repo has its
+            own changes, and nothing is committed or staged. A public repo whose only change is
+            the pin of public children gets -PublicMessage when given, else the neutral
+            message. -PinMessage never reaches a public repo in such a cascade;
+          - with no private change in the cascade, public repos get -Message and -PinMessage
+            as before, or -PublicMessage when given.
         Private repos get -Message and -PinMessage as before. A change in private repos whose
         parents are private writes no public commit. Without the list file every repo is
-        public, one line says so, and every message is as before.
+        public, one line says so, and every message is as before. A list file that cannot be
+        read (not a data file, an unknown key, an empty entry) blocks every oggitcommit, also
+        in a tree with no private repo, with an error naming the file; nothing is committed
+        until it is fixed.
 
         UNINITIALISED SUBMODULES: a submodule whose folder holds no '.git' (not cloned, or
         emptied by 'git submodule deinit') is never treated as a repo: git run in it would
         commit in the enclosing repo. And when a repo has a staged pin change for such a
         submodule (a deletion or a gitlink change that an empty mount produces), the whole
-        cascade is refused before anything is committed.
+        cascade is refused before anything is committed or staged.
 
     .PARAMETER Message
         Commit message used for repos with real content changes.
@@ -62,9 +80,10 @@ function New-OgCommit {
         public repos never get it.
 
     .PARAMETER PublicMessage
-        Commit message for public repos (see PRIVATE REPOS). Required when the cascade commits
-        in a private repo and a public repo has its own changes; then public repos get only
-        this text or the neutral pin message, and private repos get -Message.
+        Commit message for public repos (see PRIVATE REPOS). Required when a private repo's own
+        change (or its new pin of a private child) and a public repo's own change are in one
+        cascade; then public repos get only this text or the neutral pin message, and private
+        repos get -Message.
 
     .PARAMETER AllowEmpty
         When set, passes --allow-empty to git commit. Useful for testing.
@@ -89,11 +108,17 @@ function New-OgCommit {
         oggitadd
         oggitcommit -Message "net: tune the resend window"
         # A change in the private og-net only: og-net and every private parent get the message;
-        # og-brawler-bevy and og-simulation-ue (public) get "Update submodule pins".
+        # og-brawler-bevy, og-simulation-ue and og-brawler-unreal (public) get "Update submodule pins".
 
     .EXAMPLE
         oggitadd
-        oggitcommit -Message "presenter: styled Lawbringer swing" -PublicMessage "brawler: expose the swing phase"
+        oggitcommit -Message "brawler: fix the dodge window"
+        # A public-only change under a private parent: the public repos and the private parent
+        # all get -Message; no -PublicMessage is needed.
+
+    .EXAMPLE
+        oggitadd
+        oggitcommit -Message "presenter: styled polearm swing" -PublicMessage "brawler: expose the swing phase"
         # A private presenter change and a public og-brawler change together: the private repos get
         # -Message, the public ones -PublicMessage. Without -PublicMessage this is refused.
 
@@ -222,9 +247,10 @@ function New-OgCommit {
     }
 
     # PRE-PASS: detect repos where parent's pin is behind child's HEAD
-    # (user manually committed outside og-tools). Stage the missing pin advance.
-    # Under -WhatIf nothing is staged; the plan below still counts the pin as staged.
-    $prePassPins = @{}   # parent AbsolutePath -> list of child paths in it
+    # (user manually committed outside og-tools). The missing pin advances are only recorded here;
+    # they are staged after the plan, so a refused cascade leaves every index as it was.
+    $prePassPins  = @{}   # parent AbsolutePath -> list of child paths in it
+    $prePassStage = [System.Collections.Generic.List[object]]::new()
     foreach ($node in $tree) {
         if ($node.IsParent) { continue }
         $absPath = $node.AbsolutePath
@@ -258,20 +284,12 @@ function New-OgCommit {
             $prePassPins[$parentAbsPath] = [System.Collections.Generic.List[string]]::new()
         }
         $prePassPins[$parentAbsPath].Add($childRelInParent)
-
-        # Stage the pin advance in the parent
-        Write-Verbose "Pre-pass: staging pin advance for $($node.Name) in $($parentNode.Name)"
-        if ($PSCmdlet.ShouldProcess("$($parentNode.Name): stage pin advance for $($node.Name)", 'git add (pre-pass)')) {
-            $addResult = Invoke-Git -WorkingDirectory $parentAbsPath `
-                -Arguments 'add', $childRelInParent
-            if ($addResult.ExitCode -ne 0) {
-                Write-Warning "Pre-pass: failed to stage pin advance for $($node.Name) in $($parentNode.Name): $($addResult.StdErr)"
-            }
-        }
+        $prePassStage.Add([pscustomobject]@{ Node = $node; ParentNode = $parentNode; Rel = $childRelInParent })
     }
 
     # PLAN: which repos the cascade commits, which of them are private, and the message of each
-    # public commit, decided before anything is committed so that a refusal leaves no commit.
+    # public commit, decided before anything is staged or committed, so that a refusal leaves every
+    # repo's index and HEAD as they were.
     $nodeByKey = @{}
     foreach ($node in $tree) { $nodeByKey[(Get-FolderKey $node.AbsolutePath)] = $node }
     $plan = @{}          # AbsolutePath -> plan row
@@ -281,7 +299,7 @@ function New-OgCommit {
         $row = [pscustomobject]@{
             Node = $node; Private = (Test-OgRepoPrivate -Node $node -Config $privateConfig)
             Commits = $false; RealChange = $false; PinChildren = [System.Collections.Generic.List[object]]::new()
-            PrivateOnly = $false
+            PrivateOnly = $false; PrivateText = $false
         }
         $plan[$absPath] = $row
         if (-not (Test-CommitCandidate $node)) { continue }
@@ -334,8 +352,18 @@ function New-OgCommit {
             @($row.PinChildren | Where-Object { -not $plan[$_.AbsolutePath].PrivateOnly }).Count -eq 0)
     }
 
+    # A private repo's commit carries private text when the repo has its own change or its staged pins
+    # advance a private child. One whose only change advances pins of public children carries their
+    # public text, so it does not make the cascade mixed (a private parent over public work).
+    foreach ($node in $tree) {
+        $row = $plan[$node.AbsolutePath]
+        $pinsPublicOnly = $row.Commits -and -not $row.RealChange -and $row.PinChildren.Count -gt 0 -and
+            @($row.PinChildren | Where-Object { $plan[$_.AbsolutePath].Private }).Count -eq 0
+        $row.PrivateText = $row.Private -and -not $pinsPublicOnly
+    }
+
     $committing     = @($tree | Where-Object { $plan[$_.AbsolutePath].Commits })
-    $privateCommits = @($committing | Where-Object { $plan[$_.AbsolutePath].Private })
+    $privateCommits = @($committing | Where-Object { $plan[$_.AbsolutePath].PrivateText })
     $mixed          = $privateCommits.Count -gt 0
 
     # The message of each public commit that is not today's (-Message / -PinMessage).
@@ -360,6 +388,18 @@ function New-OgCommit {
             "in public repo(s) with their own changes ($($needPublic -join ', ')). Give -PublicMessage: public repos " +
             "get it, private repos get -Message. Nothing was committed.")
         return
+    }
+
+    # The plan stands: stage the pin advances the pre-pass found. Under -WhatIf nothing is staged;
+    # the plan above already counted them.
+    foreach ($pin in $prePassStage) {
+        Write-Verbose "Pre-pass: staging pin advance for $($pin.Node.Name) in $($pin.ParentNode.Name)"
+        if ($PSCmdlet.ShouldProcess("$($pin.ParentNode.Name): stage pin advance for $($pin.Node.Name)", 'git add (pre-pass)')) {
+            $addResult = Invoke-Git -WorkingDirectory $pin.ParentNode.AbsolutePath -Arguments 'add', $pin.Rel
+            if ($addResult.ExitCode -ne 0) {
+                Write-Warning "Pre-pass: failed to stage pin advance for $($pin.Node.Name) in $($pin.ParentNode.Name): $($addResult.StdErr)"
+            }
+        }
     }
 
     # MAIN PASS: commit repos deepest-first

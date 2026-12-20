@@ -122,7 +122,7 @@ Describe 'Invoke-OgUnrealBuild' {
 }
 
 Describe 'Invoke-OgUnrealBuild: the plugin-set guard' {
-    # Trial 51b T1: after a plugin folder under AdditionalPluginDirectories is filled, UBT says "up to date"
+    # The private-parent trial, T1: after a plugin folder under AdditionalPluginDirectories is filled, UBT says "up to date"
     # and skips the plugin until the .uproject is touched. The guard touches it when the *.uplugin set changed.
 
     BeforeAll {

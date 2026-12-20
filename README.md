@@ -135,8 +135,9 @@ one commit per `oggitcommit` call.
 `oggitcommit`, `oggitpush`, `oggitmerge`, `oggitdiff`, `New-OgFeatureBranch`, `Update-OgLibPin`) work on
 the outermost superproject above the current directory: run from inside a submodule, they still cover the
 whole tree, and a warning names the root. With no superproject above the current repo, the root is that
-repo, as before. An explicit `-ProjectRoot` that is a submodule is used as given, with a warning that the
-pins above it are left behind (the next `oggitcommit` from the root picks them up in its pre-pass).
+repo, as before; from a plain subfolder of it, the root is the repo's top. An explicit `-ProjectRoot`
+that is a submodule is used as given, with a warning that the pins above it are left behind (the next
+`oggitcommit` from the root picks them up in its pre-pass).
 `oggitsubadd` and `oggitsubrm` keep the current directory as their root (their `-Path` is relative to
 it) and warn when it is a submodule. `Test-OgPinConsistency` and `Update-OgSharedPin` compare two
 superprojects and keep the current directory.
@@ -159,22 +160,31 @@ a file **outside every repo**, so no public file ever names a private one:
 - An entry is a remote URL or, for a repo with no remote, its local folder. A repo matches by its
   `origin` URL (by the `.gitmodules` URL when it is not initialised) or by its folder. The https, ssh
   and `git@host:` forms of one URL, with or without `.git`, and any letter case, are the same entry.
-- `PrivateRepos` is the only key. A file that cannot be read, or holds anything else, makes `oggitcommit`
-  refuse: a typo must never make a private repo public.
+- `PrivateRepos` is the only key. A file that cannot be read, or holds anything else, blocks **every**
+  `oggitcommit`, also in a tree with no private repo, with an error naming the file: a typo must never
+  make a private repo public. Nothing is committed until the file is fixed.
 - No file: every repo is public, `oggitcommit` says so in one line, and every message is as before.
 - Later, the private parent may also carry such a setting; for now the file is the only source.
 
-What `oggitcommit` does with it (it plans the whole cascade before committing anything):
+What `oggitcommit` does with it (it plans the whole cascade before committing or staging anything, so a
+refused cascade leaves every repo's index as it was):
+
+**The rule in one sentence:** you need two messages (`-Message` for the private repos, `-PublicMessage`
+for the public ones) only when a private repo's own change, or its new pin of a private child, is in one
+cascade with a public repo's own change. A private repo whose only change is the pins of public children
+(a private parent above public work) carries their public text: a public-only change needs `-Message`
+alone, from the private parent or from any repo below it.
 
 | The change | Public commits get | Example |
 |---|---|---|
 | Only private repos, under private parents | no public commit at all | the private presenter plugin |
-| A private child inside a public parent | the neutral `Update submodule pins` in each public repo whose only change is that pin | og-net inside og-brawler-bevy and og-simulation-ue |
-| Private and public repos together | `-PublicMessage`; refused (nothing committed) without it | a presenter change plus an og-brawler change |
-| Public repos only | `-Message` / `-PinMessage` as before (`-PublicMessage` if given) | |
+| A private child inside a public parent | the neutral `Update submodule pins` in each public repo whose only change is that pin, up to the root | og-net inside og-brawler-bevy and og-simulation-ue, and og-brawler-unreal above it |
+| A private repo's own change and a public repo's own change together | `-PublicMessage`; refused (nothing committed or staged) without it | a presenter change plus an og-brawler change |
+| Public repos only, also under a private parent | `-Message` / `-PinMessage` as before (`-PublicMessage` if given); the private parent gets them too | an og-brawler change committed from the private parent |
 
-Private repos always get `-Message` and `-PinMessage`. A public repo whose only change is a pin of
-public children gets `-PublicMessage` when given, else the neutral message.
+Private repos always get `-Message` and `-PinMessage`. In a cascade with a private change, `-PinMessage`
+never reaches a public repo: a public repo whose only change is a pin of public children gets
+`-PublicMessage` when given, else the neutral message.
 
 ```powershell
 oggitadd
@@ -188,6 +198,9 @@ as a deletion or a gitlink change. Such a folder is never treated as a repo of i
 
 `oggitpush` pushes deepest-first, so every private or public child reaches its origin before the repo that
 pins it; a failed push stops the rest.
+
+og-tools 1.10.0: a private parent above public work takes the public text, the plan runs before any
+staging, and an ssh URL's port (`ssh://git@host:22/owner/repo`) no longer makes a separate entry.
 
 ---
 
