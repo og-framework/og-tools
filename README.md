@@ -25,8 +25,8 @@ og-tests-cmake-runner  — CMake test runner
 
 | Repo | Role |
 |---|---|
-| [og-brawler-unreal](https://github.com/og-framework/og-brawler-unreal) | Primary consumer; imports og-tools for cross-repo dev workflow |
-| [og-tests-cmake-runner](https://github.com/og-framework/og-tests-cmake-runner) | Secondary consumer |
+| [og-brawler-unreal](https://github.com/og-brawler/og-brawler-unreal) | Primary consumer; imports og-tools for cross-repo dev workflow |
+| [og-tests-cmake-runner](https://github.com/og-brawler/og-tests-cmake-runner) | Secondary consumer |
 
 ---
 
@@ -142,9 +142,9 @@ that is a submodule is used as given, with a warning that the pins above it are 
 it) and warn when it is a submodule. `Test-OgPinConsistency` and `Update-OgSharedPin` compare two
 superprojects and keep the current directory.
 
-**Canonical origins.** A repo's `origin` is canonical when it is exactly
-`https://github.com/<owner>/<repo>.git` and `<owner>` is a canonical owner: `og-framework` or
-`og-brawler`, in any letter case. `oggitstatus` shows `RemoteOk` false, and `Test-OgPinConsistency`
+**Canonical origins.** A repo's `origin` is canonical when it is
+`https://github.com/<owner>/<repo>.git`, in any letter case, and `<owner>` is a canonical owner:
+`og-framework` or `og-brawler`. `oggitstatus` shows `RemoteOk` false, and `Test-OgPinConsistency`
 warns (exit code 1), for any other origin: an ssh or `git@host:` URL, a URL without `.git`, another
 owner, or a local path left behind by a temporary local remote.
 
@@ -178,33 +178,86 @@ a file **outside every repo**, so no public file ever names a private one:
 - `PrivateRepos` is the only key. A file that cannot be read, or holds anything else, blocks **every**
   `oggitcommit`, also in a tree with no private repo, with an error naming the file: a typo must never
   make a private repo public. Nothing is committed until the file is fixed.
-- No file: every repo is public, `oggitcommit` says so in one line, and every message is as before.
-- Later, the private parent may also carry such a setting; for now the file is the only source.
+- No file: every repo is public, `oggitcommit` says so in one line, and every message is as before
+  (unless the tree root is a private root, below).
 
-What `oggitcommit` does with it (it plans the whole cascade before committing or staging anything, so a
-refused cascade leaves every repo's index as it was):
+**The private root declares itself.** A private root (the outermost superproject of a tree with private
+repos) carries its own list, `og-private.psd1`, committed at its top. The root is private, so the file
+leaks nothing:
 
-**The rule in one sentence:** you need two messages (`-Message` for the private repos, `-PublicMessage`
-for the public ones) only when a private repo's own change, or its new pin of a private child, is in one
-cascade with a public repo's own change. A private repo whose only change is the pins of public children
-(a private parent above public work) carries their public text: a public-only change needs `-Message`
-alone, from the private parent or from any repo below it.
+```powershell
+# <root>\og-private.psd1 (invented names)
+@{
+    SchemaVersion = 1
+    PrivateRepos  = @(
+        'https://github.com/example-org/example-private-root.git'     # the root itself: required
+        'https://github.com/example-org/example-private-plugin.git'
+    )
+    DenyNames     = @('ExamplePrivatePlugin', 'ExampleHostGame')
+}
+```
+
+- `SchemaVersion` (1), `PrivateRepos` and `DenyNames` are the keys, all three, and no other.
+  `PrivateRepos` takes the same forms as the private-repo list (a local folder for a repo with no remote
+  yet). `DenyNames` entries are non-empty, have no spaces around them and are not repeated (letter case
+  ignored); they are stored for later checks and not used yet.
+- The tree root is **private** when any of these holds: (a) `og-private.psd1` is at its top; (b) its
+  `origin` URL, or its folder when it has none, is on the private-repo list; (c) its `HEAD` tracks
+  `og-private.psd1` (the name in any letter case). The tree root is the outermost superproject, also
+  when `-ProjectRoot` names one of its submodules.
+- In a private root, **every** `oggitcommit` is refused, naming the file and the rule that applied, and
+  nothing is staged, when the file is missing, does not parse, has an unknown or a missing key, has an
+  empty entry, or does not list the root's own `origin` (or its folder) in `PrivateRepos`. The last check
+  is the self-declaration: a public tree with a stray `og-private.psd1` cannot quietly turn itself private.
+- An `og-private.psd1` in a submodule refuses every `oggitcommit`, in any tree, naming the path: at the
+  submodule's top (even if ignored), and below the top when tracked, or untracked and not ignored. A
+  private list must never sit in a public repo.
+- **Merge:** a repo is private when it is on the private-repo list or in the root's `PrivateRepos`. In a
+  private root the private-repo list is optional. A public tree with neither file behaves as before: the
+  one-line notice, every repo public.
+- The root's first commit, which adds the file, is made with plain git (`git init`, `git submodule add`,
+  `git add .gitignore og-private.psd1`, `git commit`); from then on `oggitcommit` works in it. Deleting
+  the file from the working tree is refused by rule (c). When the file is missing, the refusal says to
+  restore it with `git checkout` when the root's `HEAD` tracks it (rule (c)), else to write it as this
+  part describes.
+
+What `oggitcommit` does with the lists (it plans the whole cascade before committing or staging
+anything, so a refused cascade leaves every repo's index as it was):
+
+**The rule in one sentence:** a cascade is **mixed** when a private repo's own change, or its new pin of
+a private child, is in it with a public repo's own change; a mixed cascade needs `-PrivateMessage` (for
+the private repos) and `-PublicMessage` (for the public ones) and refuses `-Message`, and every other
+cascade has one audience and takes `-Message` as before. A private repo whose only change is the pins of
+public children (a private parent above public work) carries their public text: a public-only change
+needs `-Message` alone, from the private parent or from any repo below it.
 
 | The change | Public commits get | Example |
 |---|---|---|
-| Only private repos, under private parents | no public commit at all | the private presenter plugin |
+| Only private repos, under private parents | no public commit at all | a private plugin |
 | A private child inside a public parent | the neutral `Update submodule pins` in each public repo whose only change is that pin, up to the root | og-net inside og-brawler-bevy and og-simulation-ue, and og-brawler-unreal above it |
-| A private repo's own change and a public repo's own change together | `-PublicMessage`; refused (nothing committed or staged) without it | a presenter change plus an og-brawler change |
+| A private repo's own change and a public repo's own change together (mixed) | `-PublicMessage`, with `-PrivateMessage` for the private repos; refused (nothing committed or staged) with `-Message` or without both | a private plugin change plus an og-brawler change |
 | Public repos only, also under a private parent | `-Message` / `-PinMessage` as before (`-PublicMessage` if given); the private parent gets them too | an og-brawler change committed from the private parent |
 
-Private repos always get `-Message` and `-PinMessage`. In a cascade with a private change, `-PinMessage`
-never reaches a public repo: a public repo whose only change is a pin of public children gets
-`-PublicMessage` when given, else the neutral message.
+Private repos get `-PrivateMessage` (or `-Message`), and `-PinMessage` when their only change is pins.
+In a cascade with private text, `-PinMessage` never reaches a public repo: a public repo whose only
+change is a pin of public children gets `-PublicMessage` when given, else the neutral message.
+
+- `-Message` together with `-PrivateMessage` is always refused as ambiguous.
+- `-PrivateMessage` alone does for a cascade that commits only private text; `-PublicMessage` alone for
+  one that commits only public text (a private parent of public pins then takes it too).
+- A message for an audience that has no committing repo (`-PrivateMessage` when no private repo commits,
+  `-PublicMessage` when no public repo commits) is refused. A `-PublicMessage` whose public repos all take
+  the neutral pin message is left unused; the plan shows it (`pins only | neutral`).
+- **The plan:** before anything is staged, also under `-WhatIf`, `oggitcommit` prints one line per
+  committing repo (to the host, not the output): the repo, `public` or `private`, `own change` or
+  `pins only`, which message it gets (`-PrivateMessage`, `-PublicMessage`, `-Message`, `-PinMessage` or
+  `neutral`) and the message's first 60 characters. `-WhatIf` then stages and commits nothing.
 
 ```powershell
 oggitadd
 oggitcommit -Message "net: tune the resend window"            # og-net only: public parents get "Update submodule pins"
-oggitcommit -Message "presenter: styled swing" -PublicMessage "brawler: expose the swing phase"
+oggitcommit -PrivateMessage "plugin: styled swing" -PublicMessage "brawler: expose the swing phase"
+# og-tools plan: example-lib (libs/example-lib) | public | own change | -PublicMessage | "brawler: expose the swing phase"
 ```
 
 `oggitcommit` also refuses, before committing anything, a staged pin change for a submodule whose folder
@@ -220,8 +273,13 @@ staging, and an ssh URL's port (`ssh://git@host:22/owner/repo`) no longer makes 
 og-tools 1.11.0: origins under `og-brawler` are canonical as well as those under `og-framework`
 (`RemoteOk`, `Test-OgPinConsistency`; [canonical origins](#canonical-workflow)), and
 `$env:OG_TOOLS_CANONICAL_OWNERS` replaces that list. Without `-RemoteBaseUrl`, `New-OgCloneScenario`
-clones each scenario's root repo from its owner (`og-brawler` for the brawler, unreal and bevy
-scenarios, `og-framework` for simulation and cmake-runner) and returns the URL as `RemoteUrl`.
+clones each scenario's root repo from its owner (`og-brawler` for the brawler, unreal, cmake-runner
+and bevy scenarios, `og-framework` for simulation) and returns the URL as `RemoteUrl`.
+Messages by audience: `oggitcommit -PrivateMessage`; a mixed cascade needs `-PrivateMessage` and
+`-PublicMessage` and refuses `-Message`; a message for an audience with no committing repo is refused;
+the plan is printed before anything is staged, also under `-WhatIf`. The private root declares itself in
+`og-private.psd1` (rules (a) to (c)), fails closed when that file is missing or invalid, refuses the file
+inside any submodule, and is merged with the private-repo list.
 
 ---
 
@@ -1156,4 +1214,4 @@ file is still written — the user may have a reason for a later documentation d
 
 MPL-2.0. Inbound = outbound.
 
-See [CONTRIBUTING.md](https://github.com/og-framework/og-brawler-unreal/blob/main/CONTRIBUTING.md) for the decision tree on where to make your change.
+See [CONTRIBUTING.md](https://github.com/og-brawler/og-brawler-unreal/blob/main/CONTRIBUTING.md) for the decision tree on where to make your change.

@@ -49,14 +49,14 @@ starting point:
 ---
 
 **"I want to fix a bug in the simulation core (physics, determinism, tick logic)"**
-→ Clone [og-tests-cmake-runner](https://github.com/og-framework/og-tests-cmake-runner) with `--recurse-submodules`.
+→ Clone [og-tests-cmake-runner](https://github.com/og-brawler/og-tests-cmake-runner) with `--recurse-submodules`.
 Iterate on `extern/og-simulation/`. Run `ctest` to verify.
 Pin-bump consumers (og-simulation-ue, og-brawler, etc.) once your change is merged and pushed.
 
 ---
 
 **"I want to add a brawler hitbox feature, guard state, or input mapping"**
-→ Clone [og-tests-cmake-runner](https://github.com/og-framework/og-tests-cmake-runner) with `--recurse-submodules`.
+→ Clone [og-tests-cmake-runner](https://github.com/og-brawler/og-tests-cmake-runner) with `--recurse-submodules`.
 Iterate on `extern/og-brawler/`. Run `ctest` to verify.
 Pin-bump consumers (og-brawler-ue, etc.) once merged.
 
@@ -70,7 +70,7 @@ Build with the Editor target to verify.
 ---
 
 **"I want to write a new test"**
-→ Clone [og-tests-cmake-runner](https://github.com/og-framework/og-tests-cmake-runner) with `--recurse-submodules`.
+→ Clone [og-tests-cmake-runner](https://github.com/og-brawler/og-tests-cmake-runner) with `--recurse-submodules`.
 Add to the appropriate test source directory.
 New `.cpp` files are glob-auto-picked up by CMake; no `CMakeLists.txt` edit needed.
 Tag tests with `[og]` where applicable for LLT filter compatibility.

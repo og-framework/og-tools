@@ -99,6 +99,7 @@ Describe 'Canonical owners: Get-OgRepoStatus RemoteOk and check 3' {
         @{ Value = 'https://github.com/example-owner' }
         @{ Value = '-example-owner' }
         @{ Value = 'example--owner' }
+        @{ Value = 'e' * 40 }
     ) {
         $env:OG_TOOLS_CANONICAL_OWNERS = $Value
         { Get-OgRepoStatus -ProjectRoot $script:lone } | Should -Throw '*OG_TOOLS_CANONICAL_OWNERS*'

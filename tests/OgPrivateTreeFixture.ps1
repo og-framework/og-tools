@@ -9,7 +9,8 @@
 #   \- Extensions/ext        PRIVATE  (like the private presenter plugin)
 #
 # Which repos are private is not in any repo: Set-TestPrivateList writes a private-repo list file
-# and points $env:OG_TOOLS_PRIVATE_REPOS at it.
+# and points $env:OG_TOOLS_PRIVATE_REPOS at it. A private root also declares itself (og-tools 1.11.0):
+# Set-TestPrivateRoot writes og-private.psd1 at the top of a repo, untracked.
 
 <#
 .SYNOPSIS
@@ -76,6 +77,41 @@ function Set-TestPrivateList {
     Set-Content -LiteralPath $path -Value $Text
     if (-not (Test-Path variable:global:OgTestPrivateListSaved)) { $global:OgTestPrivateListSaved = $env:OG_TOOLS_PRIVATE_REPOS }
     $env:OG_TOOLS_PRIVATE_REPOS = $path
+    $path
+}
+
+<#
+.SYNOPSIS
+    Writes a private root's declaration, og-private.psd1, at the top of a folder (not staged) and
+    returns its path.
+.PARAMETER Dir
+    The folder (a root's top, or a submodule's for a refusal).
+.PARAMETER PrivateRepos
+    The PrivateRepos entries, written as given.
+.PARAMETER DenyNames
+    The DenyNames entries, written as given (one invented name by default).
+.PARAMETER Text
+    The whole file instead (for a malformed declaration).
+#>
+function Set-TestPrivateRoot {
+    param(
+        [Parameter(Mandatory)] [string] $Dir,
+        [string[]] $PrivateRepos = @(),
+        [string[]] $DenyNames = @('ExampleSecretPlugin'),
+        [string] $Text
+    )
+    if (-not $PSBoundParameters.ContainsKey('Text')) {
+        $quote = { param($Values) (@($Values | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ', ') }
+        $Text = @(
+            '@{'
+            '    SchemaVersion = 1'
+            "    PrivateRepos  = @($(& $quote $PrivateRepos))"
+            "    DenyNames     = @($(& $quote $DenyNames))"
+            '}'
+        ) -join "`n"
+    }
+    $path = Join-Path $Dir 'og-private.psd1'
+    Set-Content -LiteralPath $path -Value $Text
     $path
 }
 

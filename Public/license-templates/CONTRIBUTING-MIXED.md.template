@@ -49,28 +49,28 @@ starting point:
 ---
 
 **"I want to fix a bug in the simulation core (physics, determinism, tick logic)"**
-→ Clone [og-tests-cmake-runner](https://github.com/og-framework/og-tests-cmake-runner) with `--recurse-submodules`.
+→ Clone [og-tests-cmake-runner](https://github.com/og-brawler/og-tests-cmake-runner) with `--recurse-submodules`.
 Iterate on `extern/og-simulation/`. Run `ctest` to verify.
 Pin-bump consumers (og-simulation-ue, og-brawler, etc.) once your change is merged and pushed.
 
 ---
 
 **"I want to add a brawler hitbox feature, guard state, or input mapping"**
-→ Clone [og-tests-cmake-runner](https://github.com/og-framework/og-tests-cmake-runner) with `--recurse-submodules`.
+→ Clone [og-tests-cmake-runner](https://github.com/og-brawler/og-tests-cmake-runner) with `--recurse-submodules`.
 Iterate on `extern/og-brawler/`. Run `ctest` to verify.
 Pin-bump consumers (og-brawler-ue, etc.) once merged.
 
 ---
 
 **"I want to fix UE-specific code (Build.cs, .uplugin, UE module wrappers)"**
-→ Clone this repo ([og-brawler-unreal](https://github.com/og-framework/og-brawler-unreal)) with `--recurse-submodules`.
+→ Clone this repo ([og-brawler-unreal](https://github.com/og-brawler/og-brawler-unreal)) with `--recurse-submodules`.
 Iterate in `Plugins/OGSimulation/` or `Plugins/OGBrawler/` (submodules of og-simulation-ue / og-brawler-ue).
 Build with `OGBrawlerUnrealEditor` to verify.
 
 ---
 
 **"I want to write a new test"**
-→ Clone [og-tests-cmake-runner](https://github.com/og-framework/og-tests-cmake-runner) with `--recurse-submodules`.
+→ Clone [og-tests-cmake-runner](https://github.com/og-brawler/og-tests-cmake-runner) with `--recurse-submodules`.
 Add to `extern/og-simulation-tests/Source/OGSimulationTests/` or `extern/og-brawler-tests/Source/OGBrawlerTests/`.
 New `.cpp` files are glob-auto-picked up by CMake (`file(GLOB_RECURSE ... CONFIGURE_DEPENDS ...)`); no `CMakeLists.txt` edit needed.
 If the test exercises UE-side behavior, tag it with `[og]` so the `[@og]` Catch2 tag alias picks it up in LLT runs (see [`docs/low-level-tests.md`](docs/low-level-tests.md)).

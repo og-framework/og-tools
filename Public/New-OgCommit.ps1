@@ -35,35 +35,64 @@ function New-OgCommit {
         PRIVATE REPOS: a repo is private when its origin URL (or, with no remote, its folder)
         is on the private-repo list, a file outside every repo:
         $env:USERPROFILE\.og-tools\private-repos.psd1, or the file named by
-        $env:OG_TOOLS_PRIVATE_REPOS (the README has the format). A private commit message must
+        $env:OG_TOOLS_PRIVATE_REPOS (the README has the format), or in the PrivateRepos of a
+        private root's declaration (THE PRIVATE ROOT below). A private commit message must
         never reach a public repo, so before committing or staging anything New-OgCommit plans
         the whole cascade.
 
-        The rule in one sentence: two messages (-Message for the private repos, -PublicMessage
-        for the public ones) are needed only when a private repo's own change, or its new pin of
-        a private child, is in one cascade with a public repo's own change. A private repo whose
-        only change is the pins of public children (a private parent above public work) carries
-        their public text: it commits with -Message (or -PinMessage), and a public-only change
-        under a private parent needs -Message alone, as before.
+        The rule in one sentence: a cascade is mixed when a private repo's own change, or its
+        new pin of a private child, is in it with a public repo's own change; a mixed cascade
+        needs -PrivateMessage (for the private repos) and -PublicMessage (for the public ones)
+        and refuses -Message, and any other cascade has one audience and takes -Message as
+        before. A private repo whose only change is the pins of public children (a private
+        parent above public work) carries their public text, so a public-only change under a
+        private parent needs -Message alone.
+
+        Also: -Message with -PrivateMessage is always refused as ambiguous; -PrivateMessage
+        alone does for a cascade that commits only private text, -PublicMessage alone for one
+        that commits only public text (a private parent of public pins then takes it too); and
+        -PrivateMessage when no private repo commits, or -PublicMessage when no public repo
+        commits, is refused. A -PublicMessage whose public repos all take the neutral pin
+        message is left unused; the plan shows it (pins only | neutral).
 
         Each PUBLIC commit gets one of these messages:
           - a public repo whose only change is the pin of private children gets the neutral
             message "Update submodule pins", and so does every public parent above it whose
             only change is that pin, up to the root (a private child inside og-simulation-ue:
             og-simulation-ue and og-brawler-unreal both get it);
-          - in a cascade with a private change (the rule above), every other public commit
-            gets -PublicMessage; without it the cascade is refused when a public repo has its
-            own changes, and nothing is committed or staged. A public repo whose only change is
-            the pin of public children gets -PublicMessage when given, else the neutral
-            message. -PinMessage never reaches a public repo in such a cascade;
-          - with no private change in the cascade, public repos get -Message and -PinMessage
+          - in a mixed cascade, every other public commit gets -PublicMessage. In a cascade
+            with private text that is not mixed, a public repo whose only change is the pin of
+            public children gets -PublicMessage when given, else the neutral message.
+            -PinMessage never reaches a public repo in a cascade with private text;
+          - with no private text in the cascade, public repos get -Message and -PinMessage
             as before, or -PublicMessage when given.
-        Private repos get -Message and -PinMessage as before. A change in private repos whose
-        parents are private writes no public commit. Without the list file every repo is
-        public, one line says so, and every message is as before. A list file that cannot be
-        read (not a data file, an unknown key, an empty entry) blocks every oggitcommit, also
-        in a tree with no private repo, with an error naming the file; nothing is committed
-        until it is fixed.
+        Private repos get -PrivateMessage (or -Message), and -PinMessage when their only
+        change is pins. A change in private repos whose parents are private writes no public
+        commit. Without the list file and without a private root every repo is public, one
+        line says so, and every message is as before. A list file that cannot be read (not a
+        data file, an unknown key, an empty entry) blocks every oggitcommit, also in a tree
+        with no private repo, with an error naming the file; nothing is committed until it is
+        fixed.
+
+        THE PLAN: before anything is staged, also under -WhatIf, one line per committing repo
+        goes to the host (the information stream, not the output): the repo, public or
+        private, own change or pins only, which message it gets (-PrivateMessage,
+        -PublicMessage, -Message, -PinMessage or neutral) and the message's first 60
+        characters.
+
+        THE PRIVATE ROOT: the tree root (the outermost superproject, also when -ProjectRoot is
+        one of its submodules) is private when (a) og-private.psd1 is at its top, (b) its
+        origin URL (or its folder) is on the private-repo list, or (c) its HEAD tracks
+        og-private.psd1 (the name in any letter case). That file declares the root:
+            @{ SchemaVersion = 1; PrivateRepos = @(<URLs or folders>); DenyNames = @(<names>) }
+        with no other key; PrivateRepos takes the private-repo list's forms and must list the
+        root itself; DenyNames entries are non-empty, without spaces around them and without
+        duplicates (stored for later checks). In a private root every oggitcommit is refused,
+        naming the file and the rule, when the file is missing, does not parse, has an unknown
+        or missing key, has an empty entry, or does not list the root. An og-private.psd1 in a
+        submodule is refused in every tree: at the submodule's top (even if ignored), and
+        below the top when tracked, or untracked and not ignored. The root's first commit,
+        which adds the file, is made with plain git.
 
         UNINITIALISED SUBMODULES: a submodule whose folder holds no '.git' (not cloned, or
         emptied by 'git submodule deinit') is never treated as a repo: git run in it would
@@ -72,18 +101,23 @@ function New-OgCommit {
         cascade is refused before anything is committed or staged.
 
     .PARAMETER Message
-        Commit message used for repos with real content changes.
+        Commit message used for repos with real content changes, in a cascade with one audience
+        (see PRIVATE REPOS). Refused in a mixed cascade and together with -PrivateMessage.
 
     .PARAMETER PinMessage
         Commit message used when a repo's staged changes are only submodule pin advances.
-        Defaults to the same value as -Message. In a cascade that commits in a private repo,
-        public repos never get it.
+        Defaults to the message the repo would get otherwise. In a cascade that commits private
+        text, public repos never get it.
 
     .PARAMETER PublicMessage
-        Commit message for public repos (see PRIVATE REPOS). Required when a private repo's own
-        change (or its new pin of a private child) and a public repo's own change are in one
-        cascade; then public repos get only this text or the neutral pin message, and private
-        repos get -Message.
+        Commit message for public repos (see PRIVATE REPOS). Required, with -PrivateMessage, in a
+        mixed cascade; then public repos get only this text or the neutral pin message. Refused
+        when no public repo commits.
+
+    .PARAMETER PrivateMessage
+        Commit message for private repos (see PRIVATE REPOS). Required, with -PublicMessage, in a
+        mixed cascade; alone, it does for a cascade that commits only private text. Refused with
+        -Message, and when no private repo commits.
 
     .PARAMETER AllowEmpty
         When set, passes --allow-empty to git commit. Useful for testing.
@@ -118,9 +152,9 @@ function New-OgCommit {
 
     .EXAMPLE
         oggitadd
-        oggitcommit -Message "presenter: styled polearm swing" -PublicMessage "brawler: expose the swing phase"
-        # A private presenter change and a public og-brawler change together: the private repos get
-        # -Message, the public ones -PublicMessage. Without -PublicMessage this is refused.
+        oggitcommit -PrivateMessage "plugin: styled swing" -PublicMessage "brawler: expose the swing phase"
+        # A private plugin change and a public og-brawler change together (a mixed cascade): the
+        # private repos get -PrivateMessage, the public ones -PublicMessage. -Message is refused here.
 
     .EXAMPLE
         # Pre-pass scenario — user manually committed in og-simulation:
@@ -131,7 +165,8 @@ function New-OgCommit {
 
     .EXAMPLE
         New-OgCommit -Message "test" -WhatIf
-        # Shows which repos would be committed, and with which message, without making any changes.
+        # Prints the plan (each committing repo, its audience and its message), then stages and
+        # commits nothing.
 
     .OUTPUTS
         PSCustomObject — one per repo evaluated:
@@ -140,7 +175,7 @@ function New-OgCommit {
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
-        [Parameter(Mandatory, Position = 0)]
+        [Parameter(Position = 0)]
         [string] $Message,
 
         [Parameter(Position = 1)]
@@ -148,28 +183,58 @@ function New-OgCommit {
 
         [string] $PublicMessage,
 
+        [string] $PrivateMessage,
+
         [switch] $AllowEmpty,
 
         [string] $ProjectRoot
     )
 
-    if (-not $PinMessage) { $PinMessage = $Message }
     $neutralPinMessage = 'Update submodule pins'
+
+    # The messages given, checked before anything is read or staged; the audience checks follow the plan.
+    if ($Message -and $PrivateMessage) {
+        Write-Error ("New-OgCommit: -Message and -PrivateMessage together are ambiguous. Give -Message alone (one " +
+            "audience), or -PrivateMessage and -PublicMessage (a mixed cascade). Nothing was committed.")
+        return
+    }
+    if (-not ($Message -or $PrivateMessage -or $PublicMessage)) {
+        Write-Error "New-OgCommit: give a message: -Message, or -PrivateMessage and/or -PublicMessage. Nothing was committed."
+        return
+    }
 
     $ProjectRoot = Resolve-OgTreeRoot -ProjectRoot $ProjectRoot -CallerName 'New-OgCommit'
 
     try {
-        $privateConfig = Get-OgPrivateRepoConfig
+        $userConfig = Get-OgPrivateRepoConfig
     } catch {
         Write-Error "New-OgCommit: $($_.Exception.Message) Nothing was committed."
         return
     }
-    if (-not $privateConfig.Exists) {
-        Write-Host "og-tools: no private repos configured ($($privateConfig.Path) not found); every repo is treated as public."
-    }
 
     # Resolve tree: parent first, then depth-first submodules
     $tree = @(Resolve-OgRepoTree -ProjectRoot $ProjectRoot)
+
+    # The private root: the outermost superproject, also when -ProjectRoot is a submodule of it.
+    $treeRoot = $ProjectRoot
+    $rootTree = $tree
+    $chain = Get-OgOutermostSuperproject -Directory $ProjectRoot
+    if ($chain -and -not (Test-OgSamePath $chain.Outermost $ProjectRoot)) {
+        $treeRoot = $chain.Outermost
+        $rootTree = @(Resolve-OgRepoTree -ProjectRoot $treeRoot)
+    }
+    try {
+        $privateConfig = Get-OgPrivateRootConfig -TreeRoot $treeRoot -Tree $rootTree -UserConfig $userConfig
+    } catch {
+        Write-Error "New-OgCommit: $($_.Exception.Message) Nothing was committed."
+        return
+    }
+    if ($privateConfig.RootPrivate) {
+        $userList = if ($privateConfig.Exists) { "and the private-repo list $($privateConfig.Path)" } else { "($($privateConfig.Path) not found)" }
+        Write-Host "og-tools: private root '$treeRoot': private repos from $($privateConfig.RootFile) $userList."
+    } elseif (-not $privateConfig.Exists) {
+        Write-Host "og-tools: no private repos configured ($($privateConfig.Path) not found); every repo is treated as public."
+    }
 
     # Build parent lookup: AbsolutePath -> immediate parent node
     # A repo's immediate parent is the deepest ancestor in the tree that contains it.
@@ -363,31 +428,92 @@ function New-OgCommit {
     }
 
     $committing     = @($tree | Where-Object { $plan[$_.AbsolutePath].Commits })
-    $privateCommits = @($committing | Where-Object { $plan[$_.AbsolutePath].PrivateText })
-    $mixed          = $privateCommits.Count -gt 0
-
-    # The message of each public commit that is not today's (-Message / -PinMessage).
-    $publicMessageFor = @{}
-    $needPublic = [System.Collections.Generic.List[string]]::new()
     foreach ($node in $committing) {
         $row = $plan[$node.AbsolutePath]
-        if ($row.Private) { continue }
-        $pinOnly = -not $row.RealChange -and $row.PinChildren.Count -gt 0
-        if ($pinOnly -and $row.PrivateOnly) {
-            $publicMessageFor[$node.AbsolutePath] = $neutralPinMessage
-        } elseif ($PublicMessage) {
-            $publicMessageFor[$node.AbsolutePath] = $PublicMessage
-        } elseif ($mixed -and $pinOnly) {
-            $publicMessageFor[$node.AbsolutePath] = $neutralPinMessage
-        } elseif ($mixed) {
-            $needPublic.Add($node.Name)
+        $row | Add-Member -NotePropertyName PinOnly -NotePropertyValue (-not $row.RealChange -and $row.PinChildren.Count -gt 0)
+    }
+    $privateCommits = @($committing | Where-Object { $plan[$_.AbsolutePath].PrivateText })
+    $publicOwn      = @($committing | Where-Object { -not $plan[$_.AbsolutePath].Private -and -not $plan[$_.AbsolutePath].PinOnly })
+    $hasPrivateText = $privateCommits.Count -gt 0
+    $mixed          = $hasPrivateText -and $publicOwn.Count -gt 0
+
+    # -Message with -PrivateMessage was refused above, so a mixed cascade with -Message lacks -PrivateMessage.
+    if ($mixed -and (-not $PrivateMessage -or -not $PublicMessage)) {
+        $why = if ($Message) { ' -Message is refused here: it does not say which audience it is for.' } else { '' }
+        Write-Error ("New-OgCommit: this cascade is mixed: give -PrivateMessage and -PublicMessage. Private repo(s) " +
+            "with private text: $(($privateCommits.Name) -join ', '); public repo(s) with their own changes: " +
+            "$(($publicOwn.Name) -join ', ').$why Private repos get -PrivateMessage (-PinMessage when they only " +
+            "advance pins), public repos -PublicMessage or the neutral pin message. Nothing was committed.")
+        return
+    }
+    if ($committing.Count -gt 0) {
+        $committed = ($committing.Name) -join ', '
+        if ($PrivateMessage -and @($committing | Where-Object { $plan[$_.AbsolutePath].Private }).Count -eq 0) {
+            Write-Error ("New-OgCommit: -PrivateMessage fits no repo of this cascade: it commits no private repo " +
+                "(it commits $committed). Give -Message or -PublicMessage. Nothing was committed.")
+            return
+        }
+        if ($PublicMessage -and @($committing | Where-Object { -not $plan[$_.AbsolutePath].Private }).Count -eq 0) {
+            Write-Error ("New-OgCommit: -PublicMessage fits no repo of this cascade: it commits no public repo " +
+                "(it commits $committed). Give -Message or -PrivateMessage. Nothing was committed.")
+            return
         }
     }
-    if ($needPublic.Count -gt 0) {
-        Write-Error ("New-OgCommit: this cascade commits in private repo(s) $(($privateCommits.Name) -join ', ') and " +
-            "in public repo(s) with their own changes ($($needPublic -join ', ')). Give -PublicMessage: public repos " +
-            "get it, private repos get -Message. Nothing was committed.")
+
+    # The message of each commit, and where it comes from. A public repo whose only change is the pin of
+    # private work gets the neutral text; -PinMessage never reaches a public repo when private text is
+    # committed; a private parent over public pins only may carry the public text.
+    $missingPublic  = [System.Collections.Generic.List[string]]::new()
+    $missingPrivate = [System.Collections.Generic.List[string]]::new()
+    foreach ($node in $committing) {
+        $row = $plan[$node.AbsolutePath]
+        $source = $null
+        if (-not $row.Private) {
+            if ($row.PinOnly -and $row.PrivateOnly) { $source = 'neutral' }
+            elseif ($PublicMessage)                 { $source = '-PublicMessage' }
+            elseif ($hasPrivateText -and $row.PinOnly) { $source = 'neutral' }
+            elseif ($row.PinOnly -and $PinMessage)  { $source = '-PinMessage' }
+            elseif ($Message)                       { $source = '-Message' }
+            else { $missingPublic.Add("$($node.Name) ($(if ($row.PinOnly) { 'pins only' } else { 'own change' }))") }
+        } else {
+            if ($row.PinOnly -and $PinMessage)      { $source = '-PinMessage' }
+            elseif ($PrivateMessage)                { $source = '-PrivateMessage' }
+            elseif ($Message)                       { $source = '-Message' }
+            elseif (-not $row.PrivateText -and $PublicMessage) { $source = '-PublicMessage' }
+            else { $missingPrivate.Add($node.Name) }
+        }
+        $text = switch ($source) {
+            'neutral'         { $neutralPinMessage }
+            '-PublicMessage'  { $PublicMessage }
+            '-PrivateMessage' { $PrivateMessage }
+            '-PinMessage'     { $PinMessage }
+            '-Message'        { $Message }
+            default           { $null }
+        }
+        $row | Add-Member -NotePropertyName MessageSource -NotePropertyValue $source
+        $row | Add-Member -NotePropertyName CommitMessage -NotePropertyValue $text
+    }
+    if ($missingPrivate.Count -gt 0) {
+        Write-Error ("New-OgCommit: private repo(s) $($missingPrivate -join ', ') commit private text, and no message " +
+            "given is for them: give -PrivateMessage (or -Message alone). Nothing was committed.")
         return
+    }
+    if ($missingPublic.Count -gt 0) {
+        Write-Error ("New-OgCommit: public repo(s) $($missingPublic -join ', ') commit, and no message given is " +
+            "for them: give -PublicMessage (or -Message alone). Nothing was committed.")
+        return
+    }
+
+    # The plan, before anything is staged (also under -WhatIf): one line per committing repo.
+    if ($committing.Count -eq 0) { Write-Host 'og-tools plan: nothing to commit.' }
+    foreach ($node in $committing) {
+        $row   = $plan[$node.AbsolutePath]
+        $label = if ($node.Path) { "$($node.Name) ($($node.Path))" } else { $node.Name }
+        $audience = if ($row.Private) { 'private' } else { 'public' }
+        $change   = if ($row.PinOnly) { 'pins only' } else { 'own change' }
+        $first = ($row.CommitMessage -replace '\r?\n', ' ')
+        if ($first.Length -gt 60) { $first = $first.Substring(0, 60) }
+        Write-Host "og-tools plan: $label | $audience | $change | $($row.MessageSource) | `"$first`""
     }
 
     # The plan stands: stage the pin advances the pre-pass found. Under -WhatIf nothing is staged;
@@ -435,7 +561,7 @@ function New-OgCommit {
             continue
         }
 
-        # Determine if all staged changes are pin advances
+        # Determine whether the staged changes include pin advances
         $stagedFiles     = @()
         $nameOnlyResult  = Invoke-Git -WorkingDirectory $absPath -Arguments 'diff', '--cached', '--name-only'
         if ($nameOnlyResult.ExitCode -eq 0 -and $nameOnlyResult.StdOut) {
@@ -444,16 +570,27 @@ function New-OgCommit {
 
         $submodulePaths      = Get-SubmodulePaths -repoAbsPath $absPath
         $containsPinAdvance  = $false
-        $allStagesArePins    = $false
         if ($stagedFiles.Count -gt 0) {
             $pinFiles    = $stagedFiles | Where-Object { $_.Replace('\', '/') -in $submodulePaths }
-            $nonPinFiles = $stagedFiles | Where-Object { $_.Replace('\', '/') -notin $submodulePaths }
             $containsPinAdvance = $pinFiles.Count -gt 0
-            $allStagesArePins   = ($pinFiles.Count -gt 0) -and ($nonPinFiles.Count -eq 0)
         }
 
-        $commitMsg = if ($allStagesArePins) { $PinMessage } else { $Message }
-        if ($publicMessageFor.ContainsKey($absPath)) { $commitMsg = $publicMessageFor[$absPath] }
+        # The planned message. A repo the plan did not commit cannot have staged changes here (the plan counts
+        # staged files, pre-pass pins and the cascade); if one has, it is not committed.
+        $commitMsg = if ($plan[$absPath].Commits) { $plan[$absPath].CommitMessage } else { $null }
+        if (-not $commitMsg) {
+            Write-Error "New-OgCommit: '$repoName' has staged changes the plan did not count; it is not committed."
+            [PSCustomObject]@{ PSTypeName = 'Og.CommitResult';
+                Repo               = $repoName
+                Path               = $repo.Path
+                Action             = 'failed'
+                Sha                = $null
+                Message            = $null
+                ContainsPinAdvance = $containsPinAdvance
+                Visibility         = $visibility
+            }
+            continue
+        }
 
         $target = if ($repo.Path) { "$repoName ($($repo.Path))" } else { $repoName }
         if (-not $PSCmdlet.ShouldProcess($target, "git commit -m `"$commitMsg`"")) {

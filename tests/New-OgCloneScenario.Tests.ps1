@@ -101,7 +101,7 @@ Describe 'New-OgCloneScenario' {
         @{ Scenario = 'unreal';       Url = 'https://github.com/og-brawler/og-brawler-unreal.git' }
         @{ Scenario = 'bevy';         Url = 'https://github.com/og-brawler/og-brawler-bevy.git' }
         @{ Scenario = 'simulation';   Url = 'https://github.com/og-framework/og-simulation-tests.git' }
-        @{ Scenario = 'cmake-runner'; Url = 'https://github.com/og-framework/og-tests-cmake-runner.git' }
+        @{ Scenario = 'cmake-runner'; Url = 'https://github.com/og-brawler/og-tests-cmake-runner.git' }
     ) {
         $target = Join-Path (New-TestDir 'scn') 'clone-default'
 

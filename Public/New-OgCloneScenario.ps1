@@ -18,7 +18,7 @@ function New-OgCloneScenario {
           unreal       — og-brawler/og-brawler-unreal: og-simulation-ue (with og-simulation
                          and, once declared there, og-simulation-jolt), og-brawler-ue (with
                          og-brawler), og-simulation-tests, og-brawler-tests, og-tools
-          cmake-runner — og-framework/og-tests-cmake-runner: og-simulation, og-brawler,
+          cmake-runner — og-brawler/og-tests-cmake-runner: og-simulation, og-brawler,
                          og-simulation-tests, og-brawler-tests, og-tools
           bevy         — og-brawler/og-brawler-bevy: og-simulation, og-simulation-jolt,
                          og-net, og-sim-session, og-brawler, og-simulation-tests,
@@ -96,7 +96,7 @@ function New-OgCloneScenario {
         'simulation'   = @{ Repo = 'og-simulation-tests';   Owner = 'og-framework' }
         'brawler'      = @{ Repo = 'og-brawler-tests';      Owner = 'og-brawler' }
         'unreal'       = @{ Repo = 'og-brawler-unreal';     Owner = 'og-brawler' }
-        'cmake-runner' = @{ Repo = 'og-tests-cmake-runner'; Owner = 'og-framework' }
+        'cmake-runner' = @{ Repo = 'og-tests-cmake-runner'; Owner = 'og-brawler' }
         'bevy'         = @{ Repo = 'og-brawler-bevy';       Owner = 'og-brawler' }
     }
 

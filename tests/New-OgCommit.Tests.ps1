@@ -16,8 +16,13 @@ BeforeAll {
 
     function Get-Fixture { Copy-TestFixture -Key 'private-tree' -Builder { New-TestPrivateTree } }
 
-    # top, ext and net private; pub and core public.
-    function Set-FixturePrivate { param($Fx) Set-TestPrivateList -Entry $Fx.Url.top, $Fx.Url.ext, $Fx.Url.net | Out-Null }
+    # top, ext and net private; pub and core public. top is on the user list, so it is a private root
+    # (rule b) and declares itself in og-private.psd1 (og-tools 1.11.0).
+    function Set-FixturePrivate {
+        param($Fx)
+        Set-TestPrivateList -Entry $Fx.Url.top, $Fx.Url.ext, $Fx.Url.net | Out-Null
+        Set-TestPrivateRoot -Dir $Fx.Project -PrivateRepos $Fx.Url.top | Out-Null
+    }
 
     function Get-FixtureHeads {
         param($Fx)
@@ -52,6 +57,7 @@ Describe 'New-OgCommit: private repos and public messages' {
         # net's origin is og-net's, in the scp form; the list holds the entry written to the user's file.
         Invoke-TestGit $fx.Net remote set-url origin 'git@github.com:og-framework/og-net' | Out-Null
         Set-TestPrivateList -Entry 'https://github.com/og-framework/og-net.git', $fx.Url.top | Out-Null
+        Set-TestPrivateRoot -Dir $fx.Project -PrivateRepos $fx.Url.top | Out-Null
         Add-TestStagedChange -Dir $fx.Net
         $before = Get-FixtureHeads $fx
 
@@ -103,7 +109,7 @@ Describe 'New-OgCommit: private repos and public messages' {
         Add-TestStagedChange -Dir $fx.Ext
         Add-TestStagedChange -Dir $fx.Core
 
-        New-OgCommit -Message 'EXT SECRET styled swing' -PublicMessage 'core: expose the swing phase' -ProjectRoot $fx.Project | Out-Null
+        New-OgCommit -PrivateMessage 'EXT SECRET styled swing' -PublicMessage 'core: expose the swing phase' -ProjectRoot $fx.Project | Out-Null
 
         Get-TestLastMessage $fx.Core    | Should -Be 'core: expose the swing phase'
         Get-TestLastMessage $fx.Pub     | Should -Be 'core: expose the swing phase'
@@ -119,7 +125,7 @@ Describe 'New-OgCommit: private repos and public messages' {
         Add-TestStagedChange -Dir $fx.Net
         Add-TestStagedChange -Dir $fx.Core
 
-        New-OgCommit -Message 'NET SECRET' -PinMessage 'NET SECRET pins' -PublicMessage 'core work' -ProjectRoot $fx.Project | Out-Null
+        New-OgCommit -PrivateMessage 'NET SECRET' -PinMessage 'NET SECRET pins' -PublicMessage 'core work' -ProjectRoot $fx.Project | Out-Null
 
         Get-TestLastMessage $fx.Net     | Should -Be 'NET SECRET'
         Get-TestLastMessage $fx.Core    | Should -Be 'core work'
@@ -309,7 +315,7 @@ Describe 'New-OgCommit: a private parent over public work' {
         (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
         Get-FixtureIndexes $fx | Should -BeExactly $index
 
-        $r = @(New-OgCommit -Message 'EXT SECRET follow-up' -PublicMessage 'pub: public words' -ProjectRoot $fx.Project 6>$null)
+        $r = @(New-OgCommit -PrivateMessage 'EXT SECRET follow-up' -PublicMessage 'pub: public words' -ProjectRoot $fx.Project 6>$null)
 
         @($r | Where-Object Action -eq 'committed').Path -join ',' | Should -Be 'pub,'
         Get-TestLastMessage $fx.Pub     | Should -Be 'pub: public words'
@@ -332,6 +338,376 @@ Describe 'New-OgCommit: a private parent over public work' {
         Get-TestLastMessage $fx.Project | Should -Be 'NET SECRET pins'
         (Get-TestAllMessages $fx.Pub)   | Should -Not -Match 'SECRET'
         foreach ($k in 'Core', 'Ext') { Get-TestHead $fx[$k] | Should -Be $before[$k] }
+    }
+}
+
+Describe 'New-OgCommit: messages by audience (og-tools 1.11.0)' {
+    # A mixed cascade (a private repo's private text with a public repo's own change) needs
+    # -PrivateMessage and -PublicMessage; -Message is for one audience only.
+
+    BeforeEach {
+        $fx = Get-Fixture
+        Set-FixturePrivate $fx
+    }
+    AfterEach { Clear-TestPrivateList }
+
+    It 'a mixed cascade with -Message is refused <Case>, and nothing is committed or staged' -TestCases @(
+        @{ Case = 'without -PublicMessage'; Extra = @{} }
+        @{ Case = 'with -PublicMessage';    Extra = @{ PublicMessage = 'core: public words' } }
+    ) {
+        param($Case, $Extra)
+        Add-TestCommit -Dir $fx.Net -Message 'manual NET SECRET'   # a pin the pre-pass would stage in pub
+        Add-TestStagedChange -Dir $fx.Ext
+        Add-TestStagedChange -Dir $fx.Core
+        $before = Get-FixtureHeads $fx
+        $index  = Get-FixtureIndexes $fx
+
+        $r = @(New-OgCommit -Message 'EXT SECRET' @Extra -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        $text = $err.Exception.Message -join ' '
+        $text | Should -Match 'this cascade is mixed: give -PrivateMessage and -PublicMessage'
+        $text | Should -Match 'private text: [^;]*\bext\b'
+        $text | Should -Match 'own changes: core\.'
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+        Get-FixtureIndexes $fx | Should -BeExactly $index
+    }
+
+    It 'a mixed cascade with -PrivateMessage and -PublicMessage gives each repo its own text' {
+        Add-TestStagedChange -Dir $fx.Ext
+        Add-TestStagedChange -Dir $fx.Net
+        Add-TestStagedChange -Dir $fx.Core
+
+        $r = @(New-OgCommit -PrivateMessage 'PRIVATE SECRET words' -PublicMessage 'public words' -ProjectRoot $fx.Project 6>$null)
+
+        @($r | Where-Object Action -eq 'committed').Count | Should -Be 5
+        foreach ($k in 'Ext', 'Net', 'Project') { Get-TestLastMessage $fx[$k] | Should -Be 'PRIVATE SECRET words' }
+        foreach ($k in 'Core', 'Pub')           { Get-TestLastMessage $fx[$k] | Should -Be 'public words' }
+        (Get-TestAllMessages $fx.Core) | Should -Not -Match 'SECRET'
+        (Get-TestAllMessages $fx.Pub)  | Should -Not -Match 'SECRET'
+        ($r | Where-Object Path -eq 'pub').Message | Should -Be 'public words'
+    }
+
+    It '-Message with -PrivateMessage is refused as ambiguous, also in a single-audience cascade, and nothing is staged' {
+        Add-TestCommit -Dir $fx.Ext -Message 'manual EXT SECRET'   # a pin the pre-pass would stage in top
+        $before = Get-FixtureHeads $fx
+        $index  = Get-FixtureIndexes $fx
+
+        $r = @(New-OgCommit -Message 'one' -PrivateMessage 'EXT SECRET' -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err.Exception.Message -join ' ') | Should -Match '-Message and -PrivateMessage together are ambiguous'
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+        Get-FixtureIndexes $fx | Should -BeExactly $index
+    }
+
+    It 'one audience takes its own message alone: <Case>' -TestCases @(
+        @{ Case = '-PrivateMessage for a private-only change'; Dir = 'Ext'; Param = @{ PrivateMessage = 'EXT SECRET' }
+           Expect = @{ Ext = 'EXT SECRET'; Project = 'EXT SECRET' } }
+        @{ Case = '-PrivateMessage for a private child in a public parent'; Dir = 'Net'; Param = @{ PrivateMessage = 'NET SECRET' }
+           Expect = @{ Net = 'NET SECRET'; Pub = 'Update submodule pins'; Project = 'NET SECRET' } }
+        @{ Case = '-PublicMessage for a public-only change under the private top'; Dir = 'Core'; Param = @{ PublicMessage = 'core words' }
+           Expect = @{ Core = 'core words'; Pub = 'core words'; Project = 'core words' } }
+    ) {
+        param($Case, $Dir, $Param, $Expect)
+        Add-TestStagedChange -Dir $fx[$Dir]
+
+        New-OgCommit @Param -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null | Out-Null
+
+        $err.Count | Should -Be 0
+        foreach ($k in $Expect.Keys) { Get-TestLastMessage $fx[$k] | Should -Be $Expect[$k] }
+    }
+
+    It 'a message that fits no committing repo is refused: <Case>' -TestCases @(
+        @{ Case = '-PublicMessage when only private repos commit'; Public = $false
+           Param = @{ Message = 'EXT SECRET'; PublicMessage = 'public words' }; Expect = '-PublicMessage fits no repo' }
+        @{ Case = '-PrivateMessage when only public repos commit'; Public = $true
+           Param = @{ PrivateMessage = 'private words'; PublicMessage = 'core words' }; Expect = '-PrivateMessage fits no repo' }
+    ) {
+        param($Case, $Public, $Param, $Expect)
+        if ($Public) {
+            # A public tree: no user list and no declaration.
+            Set-TestNoPrivateList
+            Remove-Item -LiteralPath (Join-Path $fx.Project 'og-private.psd1')
+            Add-TestStagedChange -Dir $fx.Core
+        } else {
+            Add-TestStagedChange -Dir $fx.Ext
+        }
+        $before = Get-FixtureHeads $fx
+        $index  = Get-FixtureIndexes $fx
+
+        $r = @(New-OgCommit @Param -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err.Exception.Message -join ' ') | Should -Match ([regex]::Escape($Expect))
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+        Get-FixtureIndexes $fx | Should -BeExactly $index
+    }
+
+    It 'public repos with no message for them are refused, each named own change or pins only' {
+        Add-TestStagedChange -Dir $fx.Core
+        $before = Get-FixtureHeads $fx
+        $index  = Get-FixtureIndexes $fx
+
+        $r = @(New-OgCommit -PrivateMessage 'top words' -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err.Exception.Message -join ' ') | Should -Match ([regex]::Escape(
+            'public repo(s) core (own change), pub (pins only) commit, and no message given is for them'))
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+        Get-FixtureIndexes $fx | Should -BeExactly $index
+    }
+
+    It 'the plan prints one line per committing repo (repo, audience, change, message, first 60 characters), and the output objects are as before' {
+        Add-TestStagedChange -Dir $fx.Net
+        Add-TestStagedChange -Dir $fx.Core
+        $public = 'core: ' + ('w' * 70)
+
+        $all = @(New-OgCommit -PrivateMessage 'NET SECRET' -PinMessage 'NET SECRET pins' -PublicMessage $public -ProjectRoot $fx.Project 6>&1)
+
+        $plan = @($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } |
+            ForEach-Object { "$($_.MessageData)" } | Where-Object { $_ -like 'og-tools plan:*' })
+        $top = Split-Path $fx.Project -Leaf
+        $first = $public.Substring(0, 60)
+        $plan | Should -Be @(
+            "og-tools plan: core (pub/libs/core) | public | own change | -PublicMessage | `"$first`""
+            "og-tools plan: net (pub/extern/net) | private | own change | -PrivateMessage | `"NET SECRET`""
+            "og-tools plan: pub (pub) | public | pins only | -PublicMessage | `"$first`""
+            "og-tools plan: $top | private | pins only | -PinMessage | `"NET SECRET pins`""
+        )
+        $objects = @($all | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        $objects.Count | Should -Be 5
+        foreach ($o in $objects) {
+            $o.PSObject.TypeNames[0] | Should -Be 'Og.CommitResult'
+            ($o.PSObject.Properties.Name -join ',') | Should -Be 'Repo,Path,Action,Sha,Message,ContainsPinAdvance,Visibility'
+        }
+        ($objects | Where-Object Path -eq 'pub/libs/core').Message | Should -Be $public
+        ($objects | Where-Object Path -eq '').Message | Should -Be 'NET SECRET pins'
+    }
+
+    It '-WhatIf prints the plan, then stages nothing and commits nothing' {
+        Add-TestCommit -Dir $fx.Core -Message 'manual core'   # a pin the pre-pass would stage in pub
+        Add-TestStagedChange -Dir $fx.Ext
+        $before = Get-FixtureHeads $fx
+        $index  = Get-FixtureIndexes $fx
+
+        $all = @(New-OgCommit -Message 'EXT SECRET' -ProjectRoot $fx.Project -WhatIf 6>&1)
+
+        $plan = @($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } |
+            ForEach-Object { "$($_.MessageData)" } | Where-Object { $_ -like 'og-tools plan:*' })
+        $plan.Count | Should -Be 3
+        $plan[1] | Should -Be 'og-tools plan: pub (pub) | public | pins only | neutral | "Update submodule pins"'
+        # The rows are as in 1.10.0: only a repo with changes staged now says would-commit.
+        @($all | Where-Object Action -eq 'would-commit').Path -join ',' | Should -Be 'Extensions/ext'
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+        Get-FixtureIndexes $fx | Should -BeExactly $index
+    }
+}
+
+Describe 'New-OgCommit: a private root declares itself in og-private.psd1 (og-tools 1.11.0)' {
+
+    AfterEach { Clear-TestPrivateList }
+
+    It 'rule (a): a root with a valid declaration and no user list routes private text' {
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        Set-TestPrivateRoot -Dir $fx.Project -PrivateRepos $fx.Url.top, $fx.Url.ext, $fx.Url.net | Out-Null
+        Add-TestStagedChange -Dir $fx.Net
+
+        $all = @(New-OgCommit -Message 'NET SECRET' -ProjectRoot $fx.Project 6>&1)
+
+        $info = @($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$($_.MessageData)" })
+        @($info | Where-Object { $_ -match 'no private repos configured' }).Count | Should -Be 0
+        @($info | Where-Object { $_ -match 'private root' }).Count | Should -Be 1
+        Get-TestLastMessage $fx.Net     | Should -Be 'NET SECRET'
+        Get-TestLastMessage $fx.Pub     | Should -Be 'Update submodule pins'
+        Get-TestLastMessage $fx.Project | Should -Be 'NET SECRET'
+        ($all | Where-Object Path -eq 'pub/extern/net').Visibility | Should -Be 'private'
+    }
+
+    It 'the declaration is read at the outermost superproject also when -ProjectRoot is a child of it' {
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        Set-TestPrivateRoot -Dir $fx.Project -PrivateRepos $fx.Url.top, $fx.Url.net | Out-Null
+        Add-TestStagedChange -Dir $fx.Net
+
+        New-OgCommit -Message 'NET SECRET' -ProjectRoot $fx.Pub -WarningAction SilentlyContinue 6>$null | Out-Null
+
+        Get-TestLastMessage $fx.Net | Should -Be 'NET SECRET'
+        Get-TestLastMessage $fx.Pub | Should -Be 'Update submodule pins'
+    }
+
+    It 'rule (b): a root on the user list without a declaration is refused, and nothing is committed or staged' {
+        $fx = Get-Fixture
+        Set-TestPrivateList -Entry $fx.Url.top, $fx.Url.ext | Out-Null
+        Add-TestCommit -Dir $fx.Core -Message 'manual core'   # a pin the pre-pass would stage in pub
+        Add-TestStagedChange -Dir $fx.Ext
+        $before = Get-FixtureHeads $fx
+        $index  = Get-FixtureIndexes $fx
+
+        $r = @(New-OgCommit -Message 'EXT SECRET' -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err.Exception.Message -join ' ') | Should -Match 'rule \(b\)'
+        ($err.Exception.Message -join ' ') | Should -Match ([regex]::Escape((Join-Path $fx.Project 'og-private.psd1')) + "' is missing")
+        # The root's HEAD never held the file (rule (c) does not hold): write it, never restore it.
+        ($err.Exception.Message -join ' ') | Should -Match ([regex]::Escape("Write it: see README.md, 'Private repos and a private parent'"))
+        ($err.Exception.Message -join ' ') | Should -Not -Match 'git checkout'
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+        Get-FixtureIndexes $fx | Should -BeExactly $index
+    }
+
+    It 'rule (c): a new root made with plain git commits with oggitcommit, and is refused once the tracked file is deleted' {
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        # The runbook's first commit, plain git: init, submodule add, add .gitignore og-private.psd1, commit.
+        $root = New-TestDir 'newroot'
+        Invoke-TestGit $root init -q | Out-Null
+        Invoke-TestGit $root submodule add -q -- $fx.Url.core libs/core | Out-Null
+        Set-Content -LiteralPath (Join-Path $root '.gitignore') -Value 'Saved/'
+        Set-TestPrivateRoot -Dir $root -PrivateRepos $root | Out-Null
+        Invoke-TestGit $root add .gitignore og-private.psd1 | Out-Null
+        Invoke-TestGit $root commit -q -m 'first commit' | Out-Null
+        $child = Join-Path $root 'libs\core'
+        Invoke-TestGit $child checkout -q main | Out-Null
+
+        Add-TestStagedChange -Dir $child
+        $r = @(New-OgCommit -Message 'core words' -ProjectRoot $root -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+        $err.Count | Should -Be 0
+        ($r | Where-Object Path -eq '').Visibility | Should -Be 'private'
+        Get-TestLastMessage $child | Should -Be 'core words'
+        Invoke-TestGit $root rev-list --count HEAD | Should -Be '2'
+
+        Remove-Item -LiteralPath (Join-Path $root 'og-private.psd1')
+        Add-TestStagedChange -Dir $child
+        $head  = Get-TestHead $root
+        $index = Invoke-TestGit $child diff --cached --name-only
+
+        $r = @(New-OgCommit -Message 'more core words' -ProjectRoot $root -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err.Exception.Message -join ' ') | Should -Match 'rule \(c\)'
+        ($err.Exception.Message -join ' ') | Should -Match 'is missing'
+        ($err.Exception.Message -join ' ') | Should -Match ([regex]::Escape('Restore it (git checkout -- og-private.psd1).'))
+        ($err.Exception.Message -join ' ') | Should -Not -Match 'Write it'
+        Get-TestHead $root | Should -Be $head
+        Invoke-TestGit $child diff --cached --name-only | Should -Be $index
+    }
+
+    It 'rule (c) ignores letter case: a root tracking OG-Private.psd1 whose file is deleted is refused, never planned as public' {
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        $root = New-TestDir 'caseroot'
+        Invoke-TestGit $root init -q | Out-Null
+        Invoke-TestGit $root submodule add -q -- $fx.Url.core libs/core | Out-Null
+        $path = Set-TestPrivateRoot -Dir $root -PrivateRepos $root
+        Move-Item -LiteralPath $path -Destination (Join-Path $root 'declaration.tmp')
+        Move-Item -LiteralPath (Join-Path $root 'declaration.tmp') -Destination (Join-Path $root 'OG-Private.psd1')
+        Invoke-TestGit $root add OG-Private.psd1 | Out-Null
+        Invoke-TestGit $root commit -q -m 'first commit' | Out-Null
+        Invoke-TestGit $root ls-tree --name-only HEAD -- OG-Private.psd1 | Should -BeExactly 'OG-Private.psd1'
+        $child = Join-Path $root 'libs\core'
+        Invoke-TestGit $child checkout -q main | Out-Null
+        Remove-Item -LiteralPath (Join-Path $root 'OG-Private.psd1')
+        Add-TestStagedChange -Dir $child
+        $head  = Get-TestHead $root
+        $index = Invoke-TestGit $child diff --cached --name-only
+
+        $all = @(New-OgCommit -Message 'core words' -ProjectRoot $root -ErrorVariable err -ErrorAction SilentlyContinue 6>&1)
+
+        $info = @($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$($_.MessageData)" })
+        @($info | Where-Object { $_ -match 'no private repos configured|og-tools plan:' }).Count | Should -Be 0
+        @($all | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }).Count | Should -Be 0
+        $text = $err.Exception.Message -join ' '
+        $text | Should -Match ([regex]::Escape("rule (c): the root's HEAD tracks OG-Private.psd1"))
+        $text | Should -Match 'is missing'
+        $text | Should -Match ([regex]::Escape('Restore it (git checkout -- OG-Private.psd1).'))
+        Get-TestHead $root | Should -Be $head
+        Invoke-TestGit $child diff --cached --name-only | Should -Be $index
+    }
+
+    It 'a declaration that does not list the root itself is refused' {
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        Set-TestPrivateRoot -Dir $fx.Project -PrivateRepos $fx.Url.ext, $fx.Url.net | Out-Null
+        Add-TestStagedChange -Dir $fx.Core
+        $before = Get-FixtureHeads $fx
+
+        $r = @(New-OgCommit -Message 'core words' -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err.Exception.Message -join ' ') | Should -Match 'rule \(a\)'
+        ($err.Exception.Message -join ' ') | Should -Match 'does not list the root itself'
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+    }
+
+    It 'a declaration with <Case> is refused, naming the file' -TestCases @(
+        @{ Case = 'an unknown key';           Body = "SchemaVersion = 1; PrivateRepos = @('{0}'); DenyNames = @(); DenyName = @('x')"; Expect = 'unknown key' }
+        @{ Case = 'an empty DenyNames entry'; Body = "SchemaVersion = 1; PrivateRepos = @('{0}'); DenyNames = @('ExampleName', '')"; Expect = 'DenyNames entry that is not a non-empty string' }
+        @{ Case = 'a DenyNames entry with spaces around it'; Body = "SchemaVersion = 1; PrivateRepos = @('{0}'); DenyNames = @(' ExampleName')"; Expect = 'spaces around it' }
+        @{ Case = 'a DenyNames entry twice';  Body = "SchemaVersion = 1; PrivateRepos = @('{0}'); DenyNames = @('ExampleName', 'examplename')"; Expect = 'twice' }
+        @{ Case = 'an empty PrivateRepos entry'; Body = "SchemaVersion = 1; PrivateRepos = @('{0}', ''); DenyNames = @()"; Expect = 'PrivateRepos entry' }
+        @{ Case = 'a missing key';            Body = "SchemaVersion = 1; PrivateRepos = @('{0}')"; Expect = 'no DenyNames key' }
+        @{ Case = 'another SchemaVersion';    Body = "SchemaVersion = 2; PrivateRepos = @('{0}'); DenyNames = @()"; Expect = 'SchemaVersion' }
+        @{ Case = 'text that does not parse'; Body = "this is not {0} a data file"; Expect = 'could not be read' }
+    ) {
+        param($Case, $Body, $Expect)
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        $file = Set-TestPrivateRoot -Dir $fx.Project -Text ('@{ ' + ($Body -f $fx.Url.top.Replace("'", "''")) + ' }')
+        Add-TestStagedChange -Dir $fx.Core
+        $before = Get-FixtureHeads $fx
+
+        $r = @(New-OgCommit -Message 'core words' -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err.Exception.Message -join ' ') | Should -Match ([regex]::Escape($Expect))
+        ($err.Exception.Message -join ' ') | Should -Match ([regex]::Escape($file))
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+    }
+
+    It 'og-private.psd1 inside a submodule is refused, naming its path: <Case>' -TestCases @(
+        @{ Case = 'untracked at the top of a public child, in a public tree'; Dir = 'Pub'; Rel = 'og-private.psd1'; Commit = $false; Root = $false }
+        @{ Case = 'tracked deep in a public child, in a private root'; Dir = 'Core'; Rel = 'docs\og-private.psd1'; Commit = $true; Root = $true }
+        @{ Case = 'untracked deep in a private child'; Dir = 'Ext'; Rel = 'notes\og-private.psd1'; Commit = $false; Root = $true }
+    ) {
+        param($Case, $Dir, $Rel, $Commit, $Root)
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        if ($Root) { Set-TestPrivateRoot -Dir $fx.Project -PrivateRepos $fx.Url.top, $fx.Url.ext, $fx.Url.net | Out-Null }
+        $stray = Join-Path $fx[$Dir] $Rel
+        New-Item -ItemType Directory -Force -Path (Split-Path $stray) | Out-Null
+        Set-Content -LiteralPath $stray -Value "@{ SchemaVersion = 1; PrivateRepos = @(); DenyNames = @() }"
+        if ($Commit) {
+            Invoke-TestGit $fx[$Dir] add -- $Rel.Replace('\', '/') | Out-Null
+            Invoke-TestGit $fx[$Dir] commit -q -m 'stray list' | Out-Null
+        }
+        Add-TestStagedChange -Dir $fx.Pub
+        $before = Get-FixtureHeads $fx
+        $index  = Get-FixtureIndexes $fx
+
+        $r = @(New-OgCommit -Message 'pub words' -ProjectRoot $fx.Project -ErrorVariable err -ErrorAction SilentlyContinue 6>$null)
+
+        $r.Count | Should -Be 0
+        ($err | Out-String) | Should -Match 'below the tree root'
+        ($err | Out-String) | Should -Match ([regex]::Escape($stray))
+        (Get-FixtureHeads $fx).Values -join ',' | Should -Be ($before.Values -join ',')
+        Get-FixtureIndexes $fx | Should -BeExactly $index
+    }
+
+    It 'a public tree with neither file is as in 1.10.0: the one-line notice, and every repo commits as public' {
+        $fx = Get-Fixture
+        Set-TestNoPrivateList
+        Add-TestStagedChange -Dir $fx.Core
+
+        $all = @(New-OgCommit -Message 'core words' -ProjectRoot $fx.Project 6>&1)
+
+        $info = @($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$($_.MessageData)" })
+        @($info | Where-Object { $_ -match '^og-tools: no private repos configured \(.*no-such-private-repos\.psd1 not found\); every repo is treated as public\.$' }).Count | Should -Be 1
+        $rows = @($all | Where-Object Action -eq 'committed')
+        ($rows.Path | Sort-Object) -join ',' | Should -Be ',pub,pub/libs/core'
+        @($rows | Where-Object Visibility -ne 'public').Count | Should -Be 0
+        foreach ($k in 'Core', 'Pub', 'Project') { Get-TestLastMessage $fx[$k] | Should -Be 'core words' }
     }
 }
 
