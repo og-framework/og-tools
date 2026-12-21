@@ -60,6 +60,7 @@ Describe 'New-OgCloneScenario' {
         $r = New-OgCloneScenario -Scenario unreal -Target $target -RemoteBaseUrl $s.Remotes
 
         $r.Error     | Should -BeNullOrEmpty
+        $r.RemoteUrl | Should -Be "$($s.Remotes)/og-brawler-unreal.git"
         $r.RepoCount | Should -Be 2
         Test-Path (Join-Path $r.Path 'Plugins/OGSimulation/.git') | Should -BeTrue
         Test-Path (Join-Path $r.Path 'Plugins/OGSimulation/Source/OGSimulationJolt/og-simulation-jolt') | Should -BeFalse
@@ -92,6 +93,35 @@ Describe 'New-OgCloneScenario' {
         $errs | Should -BeNullOrEmpty
         $r.Error | Should -BeNullOrEmpty
         Test-Path (Join-Path $target 'og-brawler-unreal/.git') | Should -BeTrue
+    }
+
+    # -WhatIf only: these cases name GitHub URLs, and nothing may ever be cloned from GitHub in a test.
+    It 'without -RemoteBaseUrl the <Scenario> scenario clones <Url> (its owner on GitHub)' -ForEach @(
+        @{ Scenario = 'brawler';      Url = 'https://github.com/og-brawler/og-brawler-tests.git' }
+        @{ Scenario = 'unreal';       Url = 'https://github.com/og-brawler/og-brawler-unreal.git' }
+        @{ Scenario = 'bevy';         Url = 'https://github.com/og-brawler/og-brawler-bevy.git' }
+        @{ Scenario = 'simulation';   Url = 'https://github.com/og-framework/og-simulation-tests.git' }
+        @{ Scenario = 'cmake-runner'; Url = 'https://github.com/og-framework/og-tests-cmake-runner.git' }
+    ) {
+        $target = Join-Path (New-TestDir 'scn') 'clone-default'
+
+        $r = New-OgCloneScenario -Scenario $Scenario -Target $target -WhatIf
+
+        $r.RemoteUrl | Should -Be $Url
+        $r.RepoCount | Should -Be -1
+        Test-Path $target | Should -BeFalse
+    }
+
+    It '-RemoteBaseUrl is one base for every scenario, whatever the owner (<Scenario>)' -ForEach @(
+        @{ Scenario = 'brawler';    Repo = 'og-brawler-tests' }
+        @{ Scenario = 'simulation'; Repo = 'og-simulation-tests' }
+    ) {
+        $target = Join-Path (New-TestDir 'scn') 'clone-base'
+
+        $r = New-OgCloneScenario -Scenario $Scenario -Target $target -RemoteBaseUrl 'https://example.com/example-owner/' -WhatIf
+
+        $r.RemoteUrl | Should -Be "https://example.com/example-owner/$Repo.git"
+        Test-Path $target | Should -BeFalse
     }
 
     It '-WhatIf clones nothing' {

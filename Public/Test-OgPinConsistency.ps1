@@ -18,9 +18,11 @@ function Test-OgPinConsistency {
            'git submodule update'.
 
         3. Remote URL health (Severity='warning'): any repo whose RemoteOk is false
-           (i.e. origin is not the canonical https://github.com/og-framework/*.git URL)
-           emits a violation. This catches the temp file:/// remote that is left behind
-           when the temp-local-remote pin-bump pattern is used without restoring the URL.
+           (i.e. origin is not https://github.com/<owner>/<repo>.git with a canonical
+           owner: og-framework or og-brawler, or the list in $env:OG_TOOLS_CANONICAL_OWNERS;
+           see Get-OgRepoStatus) emits a violation whose Reason lists the active owners.
+           This catches the temp file:/// remote that is left behind when the
+           temp-local-remote pin-bump pattern is used without restoring the URL.
 
         Empty pipeline = tree is fully consistent.
 
@@ -187,6 +189,7 @@ function Test-OgPinConsistency {
     }
 
     # Check 3: remote URL health
+    $ownerList = (Get-OgCanonicalOwner) -join ', '
     foreach ($s in $statuses) {
         if (-not $s.RemoteOk) {
             $hasViolations = $true
@@ -197,7 +200,7 @@ function Test-OgPinConsistency {
                 PathB    = $null
                 ShaB     = $null
                 Severity = 'warning'
-                Reason   = 'RemoteOk=False: origin URL is not a canonical https://github.com/og-framework/*.git (possible stale temp-local-remote)'
+                Reason   = "RemoteOk=False: origin URL is not https://github.com/<owner>/<repo>.git with a canonical owner ($ownerList) (possible stale temp-local-remote)"
             }
         }
     }

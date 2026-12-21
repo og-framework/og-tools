@@ -90,7 +90,7 @@ Get-Command -Module og-framework | Select-Object Name, CommandType
 | `Update-OgLibPin` | — | Niche: pin a submodule to a specific historical SHA |
 | `Update-OgSharedPin` | — | Move this superproject's pins of the repos it shares with another superproject to that one's committed pins; staged, not committed ([shared pins](#pins-shared-between-superprojects)) |
 | `New-OgFeatureBranch` | — | Cross-repo branch creation; re-runnable (existing branches are skipped quietly); `-Repo` filter |
-| `New-OgCloneScenario` | — | Scenario clone (simulation/brawler/unreal/cmake-runner/bevy); `-Branch` checks out a feature branch |
+| `New-OgCloneScenario` | — | Scenario clone (simulation/brawler/unreal/cmake-runner/bevy), each root repo from its owner on GitHub; `-Branch` checks out a feature branch |
 | `Test-OgPinConsistency` | — | CI validation; sets exit code 0/1; `-CompareRoot` checks that two superprojects pin their shared repos to the same commits ([shared pins](#pins-shared-between-superprojects)) |
 | `Invoke-OgLowLevelTest` | `oglltest` | Run a Low-Level Test exe (`simulation`, `brawler`, `brawlerstd`, `net`) with the `[@og]` tag filter |
 | `Publish-OgSteamBuild` | `ogsteampublish` | Package every depot, write SteamPipe VDFs, upload with steamcmd ([Steam publishing](#steam-publishing)) |
@@ -141,6 +141,21 @@ that is a submodule is used as given, with a warning that the pins above it are 
 `oggitsubadd` and `oggitsubrm` keep the current directory as their root (their `-Path` is relative to
 it) and warn when it is a submodule. `Test-OgPinConsistency` and `Update-OgSharedPin` compare two
 superprojects and keep the current directory.
+
+**Canonical origins.** A repo's `origin` is canonical when it is exactly
+`https://github.com/<owner>/<repo>.git` and `<owner>` is a canonical owner: `og-framework` or
+`og-brawler`, in any letter case. `oggitstatus` shows `RemoteOk` false, and `Test-OgPinConsistency`
+warns (exit code 1), for any other origin: an ssh or `git@host:` URL, a URL without `.git`, another
+owner, or a local path left behind by a temporary local remote.
+
+```powershell
+# Replace the canonical owners (a comma-separated list; spaces around each owner are trimmed).
+$env:OG_TOOLS_CANONICAL_OWNERS = 'example-owner,other-owner'
+```
+
+`$env:OG_TOOLS_CANONICAL_OWNERS`, when set, replaces the built-in list. An empty entry or one that is
+not a GitHub owner name is an error naming the variable, in `oggitstatus` and `Test-OgPinConsistency`
+alike. Unset it to return to the built-in list.
 
 ### Private repos and a private parent
 
@@ -201,6 +216,12 @@ pins it; a failed push stops the rest.
 
 og-tools 1.10.0: a private parent above public work takes the public text, the plan runs before any
 staging, and an ssh URL's port (`ssh://git@host:22/owner/repo`) no longer makes a separate entry.
+
+og-tools 1.11.0: origins under `og-brawler` are canonical as well as those under `og-framework`
+(`RemoteOk`, `Test-OgPinConsistency`; [canonical origins](#canonical-workflow)), and
+`$env:OG_TOOLS_CANONICAL_OWNERS` replaces that list. Without `-RemoteBaseUrl`, `New-OgCloneScenario`
+clones each scenario's root repo from its owner (`og-brawler` for the brawler, unreal and bevy
+scenarios, `og-framework` for simulation and cmake-runner) and returns the URL as `RemoteUrl`.
 
 ---
 

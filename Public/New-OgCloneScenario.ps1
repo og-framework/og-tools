@@ -7,17 +7,21 @@ function New-OgCloneScenario {
     .DESCRIPTION
         Clones the root repo for the given scenario and recursively initialises all
         submodules. The clone is placed at <Target>/<repo-name>. The five recognised
-        scenarios map to fixed og-framework repos (what --recurse-submodules brings in):
+        scenarios map to fixed root repos, each cloned from its owner on GitHub,
+        https://github.com/<owner>/<repo>.git (what --recurse-submodules brings in is
+        listed after the colon; the submodules come from the URLs in .gitmodules):
 
-          simulation   — og-simulation-tests only (the test sources; it has no submodules)
-          brawler      — og-brawler-tests only (the test sources; it has no submodules)
-          unreal       — og-brawler-unreal: og-simulation-ue (with og-simulation and, once
-                         declared there, og-simulation-jolt), og-brawler-ue (with og-brawler),
+          simulation   — og-framework/og-simulation-tests only (the test sources; it has
+                         no submodules)
+          brawler      — og-brawler/og-brawler-tests only (the test sources; it has no
+                         submodules)
+          unreal       — og-brawler/og-brawler-unreal: og-simulation-ue (with og-simulation
+                         and, once declared there, og-simulation-jolt), og-brawler-ue (with
+                         og-brawler), og-simulation-tests, og-brawler-tests, og-tools
+          cmake-runner — og-framework/og-tests-cmake-runner: og-simulation, og-brawler,
                          og-simulation-tests, og-brawler-tests, og-tools
-          cmake-runner — og-tests-cmake-runner: og-simulation, og-brawler,
-                         og-simulation-tests, og-brawler-tests, og-tools
-          bevy         — og-brawler-bevy: og-simulation, og-simulation-jolt, og-net,
-                         og-sim-session, og-brawler, og-simulation-tests,
+          bevy         — og-brawler/og-brawler-bevy: og-simulation, og-simulation-jolt,
+                         og-net, og-sim-session, og-brawler, og-simulation-tests,
                          og-brawler-tests (all under extern/)
 
         og-simulation-jolt sits next to og-simulation inside og-simulation-ue
@@ -43,8 +47,10 @@ function New-OgCloneScenario {
         hyphens, and forward slashes are allowed.
 
     .PARAMETER RemoteBaseUrl
-        Base the root repo's clone URL is built from: <RemoteBaseUrl>/<repo-name>.git.
-        Defaults to https://github.com/og-framework (tests point it at local bare repos).
+        Base the root repo's clone URL is built from: <RemoteBaseUrl>/<repo-name>.git, the
+        same base for every scenario (tests point it at local bare repos). Without it, the
+        root repo is cloned from its owner in the scenario table above:
+        https://github.com/<owner>/<repo-name>.git.
 
     .EXAMPLE
         New-OgCloneScenario -Scenario cmake-runner -Target C:\dev\og-scratch
@@ -66,7 +72,8 @@ function New-OgCloneScenario {
 
     .OUTPUTS
         PSCustomObject — one object:
-          Scenario, Path, Branch, RepoCount, Duration, Error ($null on success)
+          Scenario, Path, RemoteUrl (the root repo's clone URL), Branch, RepoCount, Duration,
+          Error ($null on success)
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -82,19 +89,21 @@ function New-OgCloneScenario {
         [string] $Branch,
 
         [Parameter()]
-        [string] $RemoteBaseUrl = 'https://github.com/og-framework'
+        [string] $RemoteBaseUrl
     )
 
-    $repoMap = @{
-        'simulation'   = 'og-simulation-tests'
-        'brawler'      = 'og-brawler-tests'
-        'unreal'       = 'og-brawler-unreal'
-        'cmake-runner' = 'og-tests-cmake-runner'
-        'bevy'         = 'og-brawler-bevy'
+    $scenarioMap = @{
+        'simulation'   = @{ Repo = 'og-simulation-tests';   Owner = 'og-framework' }
+        'brawler'      = @{ Repo = 'og-brawler-tests';      Owner = 'og-brawler' }
+        'unreal'       = @{ Repo = 'og-brawler-unreal';     Owner = 'og-brawler' }
+        'cmake-runner' = @{ Repo = 'og-tests-cmake-runner'; Owner = 'og-framework' }
+        'bevy'         = @{ Repo = 'og-brawler-bevy';       Owner = 'og-brawler' }
     }
 
-    $repoName  = $repoMap[$Scenario]
-    $remoteUrl = "$($RemoteBaseUrl.TrimEnd('/', '\'))/$repoName.git"
+    $repoName = $scenarioMap[$Scenario].Repo
+    $baseUrl  = "https://github.com/$($scenarioMap[$Scenario].Owner)"
+    if ($PSBoundParameters.ContainsKey('RemoteBaseUrl')) { $baseUrl = $RemoteBaseUrl }
+    $remoteUrl = "$($baseUrl.TrimEnd('/', '\'))/$repoName.git"
     $resolvedTarget = Resolve-Path -LiteralPath $Target -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProviderPath
     $clonePath = if ($resolvedTarget) { Join-Path $resolvedTarget $repoName } else { Join-Path $Target $repoName }
 
@@ -103,6 +112,7 @@ function New-OgCloneScenario {
         [PSCustomObject]@{
             Scenario  = $Scenario
             Path      = $clonePath
+            RemoteUrl = $remoteUrl
             Branch    = $Branch
             RepoCount = -1
             Duration  = $null
@@ -143,6 +153,7 @@ function New-OgCloneScenario {
         [PSCustomObject]@{
             Scenario  = $Scenario
             Path      = $clonePath
+            RemoteUrl = $remoteUrl
             Branch    = $Branch
             RepoCount = 0
             Duration  = $start.Elapsed
@@ -176,6 +187,7 @@ function New-OgCloneScenario {
     [PSCustomObject]@{
         Scenario  = $Scenario
         Path      = $clonePath
+        RemoteUrl = $remoteUrl
         Branch    = $Branch
         RepoCount = 1 + $subCount
         Duration  = $start.Elapsed

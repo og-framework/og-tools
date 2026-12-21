@@ -9,6 +9,11 @@ function Get-OgRepoStatus {
         per repo with: head SHA, pinned SHA, branch, commits ahead/behind origin/main,
         dirty state, pin-sync status, and remote URL health.
 
+        RemoteOk is true when origin is exactly https://github.com/<owner>/<repo>.git with
+        <owner> a canonical owner, compared case-insensitively. The canonical owners are
+        og-framework and og-brawler, or the comma-separated list in
+        $env:OG_TOOLS_CANONICAL_OWNERS when it is set (a malformed list is an error).
+
         Depth is 0 for the project root, 1 for direct submodules, 2 for nested submodules, etc.
 
     .PARAMETER ProjectRoot
@@ -55,6 +60,7 @@ function Get-OgRepoStatus {
         }
     }
 
+    $canonicalOwners = Get-OgCanonicalOwner
     $tree = Resolve-OgRepoTree -ProjectRoot $ProjectRoot
 
     foreach ($repo in $tree) {
@@ -141,11 +147,11 @@ function Get-OgRepoStatus {
             }
         }
 
-        # Remote URL — must match https://github.com/og-framework/*.git
+        # Remote URL — must be https://github.com/<owner>/<repo>.git with a canonical owner (see Get-OgCanonicalOwner)
         $remoteOk     = $false
         $remoteResult = Invoke-Git -WorkingDirectory $absPath -Arguments 'remote', 'get-url', 'origin'
         if ($remoteResult.ExitCode -eq 0) {
-            $remoteOk = $remoteResult.StdOut -match '^https://github\.com/og-framework/[^/]+\.git$'
+            $remoteOk = Test-OgCanonicalRemoteUrl -Url $remoteResult.StdOut -Owner $canonicalOwners
         }
 
         [PSCustomObject]@{

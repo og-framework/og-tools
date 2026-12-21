@@ -15,6 +15,97 @@ AfterAll {
     Exit-OgGitSandbox
 }
 
+Describe 'Canonical owners: Get-OgRepoStatus RemoteOk and check 3' {
+
+    BeforeAll {
+        # One lone repo; each case points its origin somewhere else (no remote is ever contacted).
+        $script:lone = New-TestDir 'owners'
+        Invoke-TestGit $script:lone init -q | Out-Null
+        Add-TestCommit -Dir $script:lone -File 'README.md' -Message 'initial'
+        Invoke-TestGit $script:lone remote add origin 'https://github.com/example-owner/example-repo.git' | Out-Null
+
+        function Get-TestRemoteOk {
+            param([Parameter(Mandatory)] [string] $Url)
+            Invoke-TestGit $script:lone remote set-url origin $Url | Out-Null
+            (Get-OgRepoStatus -ProjectRoot $script:lone).RemoteOk
+        }
+    }
+
+    BeforeEach {
+        $script:savedOwners = $env:OG_TOOLS_CANONICAL_OWNERS
+        Remove-Item env:OG_TOOLS_CANONICAL_OWNERS -ErrorAction SilentlyContinue
+    }
+
+    AfterEach {
+        if ($null -eq $script:savedOwners) { Remove-Item env:OG_TOOLS_CANONICAL_OWNERS -ErrorAction SilentlyContinue }
+        else { $env:OG_TOOLS_CANONICAL_OWNERS = $script:savedOwners }
+    }
+
+    It 'an og-brawler origin is RemoteOk true, and check 3 reports nothing' {
+        Get-TestRemoteOk 'https://github.com/og-brawler/example-repo.git' | Should -BeTrue
+        @(Test-OgPinConsistency -ProjectRoot $script:lone).Count | Should -Be 0
+        $global:LASTEXITCODE | Should -Be 0
+    }
+
+    It 'an og-framework origin is still RemoteOk true' {
+        Get-TestRemoteOk 'https://github.com/og-framework/example-repo.git' | Should -BeTrue
+    }
+
+    It 'another owner is RemoteOk false, and check 3 warns with a reason listing the canonical owners' {
+        Get-TestRemoteOk 'https://github.com/example-owner/example-repo.git' | Should -BeFalse
+        $v = @(Test-OgPinConsistency -ProjectRoot $script:lone)
+        $v.Count       | Should -Be 1
+        $v[0].Severity | Should -Be 'warning'
+        $v[0].Reason   | Should -BeLike 'RemoteOk=False:*canonical owner (og-framework, og-brawler)*'
+        $global:LASTEXITCODE | Should -Be 1
+    }
+
+    It 'the owner compares case-insensitively' {
+        Get-TestRemoteOk 'https://github.com/OG-Brawler/example-repo.git' | Should -BeTrue
+    }
+
+    It 'the URL form stays strict: <Url> is RemoteOk false' -ForEach @(
+        @{ Url = 'git@github.com:og-brawler/example-repo.git' }
+        @{ Url = 'ssh://git@github.com/og-brawler/example-repo.git' }
+        @{ Url = 'http://github.com/og-brawler/example-repo.git' }
+        @{ Url = 'https://github.com/og-brawler/example-repo' }
+        @{ Url = 'https://github.com/og-brawler/nested/example-repo.git' }
+        @{ Url = 'https://example.com/og-brawler/example-repo.git' }
+        @{ Url = 'https://github.com/og-brawler-other/example-repo.git' }
+    ) {
+        Get-TestRemoteOk $Url | Should -BeFalse
+    }
+
+    It 'with OG_TOOLS_CANONICAL_OWNERS=example-owner, only example-owner is canonical' {
+        $env:OG_TOOLS_CANONICAL_OWNERS = 'example-owner'
+        Get-TestRemoteOk 'https://github.com/example-owner/example-repo.git' | Should -BeTrue
+        Get-TestRemoteOk 'https://github.com/og-framework/example-repo.git'  | Should -BeFalse
+        Get-TestRemoteOk 'https://github.com/og-brawler/example-repo.git'    | Should -BeFalse
+        @(Test-OgPinConsistency -ProjectRoot $script:lone)[0].Reason | Should -BeLike '*canonical owner (example-owner)*'
+    }
+
+    It 'OG_TOOLS_CANONICAL_OWNERS is a comma-separated list with whitespace trimmed' {
+        $env:OG_TOOLS_CANONICAL_OWNERS = ' example-owner , other-owner '
+        Get-TestRemoteOk 'https://github.com/example-owner/example-repo.git' | Should -BeTrue
+        Get-TestRemoteOk 'https://github.com/other-owner/example-repo.git'   | Should -BeTrue
+        Get-TestRemoteOk 'https://github.com/og-brawler/example-repo.git'    | Should -BeFalse
+    }
+
+    It 'a malformed OG_TOOLS_CANONICAL_OWNERS (<Value>) is an error naming the variable' -ForEach @(
+        @{ Value = 'example-owner,,other-owner' }
+        @{ Value = 'example-owner,' }
+        @{ Value = ' ' }
+        @{ Value = 'example-owner/example-repo' }
+        @{ Value = 'https://github.com/example-owner' }
+        @{ Value = '-example-owner' }
+        @{ Value = 'example--owner' }
+    ) {
+        $env:OG_TOOLS_CANONICAL_OWNERS = $Value
+        { Get-OgRepoStatus -ProjectRoot $script:lone } | Should -Throw '*OG_TOOLS_CANONICAL_OWNERS*'
+        { Test-OgPinConsistency -ProjectRoot $script:lone } | Should -Throw '*OG_TOOLS_CANONICAL_OWNERS*'
+    }
+}
+
 Describe 'Test-OgPinConsistency -CompareRoot (shared repos across two superprojects)' {
 
     It 'passes with an empty pipeline and exit code 0 when every shared repo has the same pin' {
